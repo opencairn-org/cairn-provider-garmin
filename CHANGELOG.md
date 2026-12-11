@@ -6,6 +6,23 @@ to follow [Semantic Versioning](https://semver.org/). Dates are ISO-8601.
 
 ## [Unreleased]
 
+## [0.7.3] — 2026-12-11
+
+Drop-in for 0.7.2, works with any core 0.7. Built on cairn-provider-sdk 0.7.2;
+pairs well with core 0.7.7, which now flags accounts that need
+re-authorisation.
+
+### Fixed
+- A job still rate-limited after about four hours of waiting out Garmin's
+  login lockout now fails at once. It raised a plain error, which
+  cairn-provider-sdk 0.7.2 would retry four more times, because waits no longer
+  count against its retry budget.
+
+### Changed
+- Built on [cairn-provider-sdk](https://github.com/opencairn-org/cairn-provider-sdk-python)
+  0.7.2: waiting out a login lockout no longer uses up a job's retries, so a
+  job that waited still gets its full retries on an ordinary error afterwards.
+
 ## [0.7.2] — 2026-12-11
 
 Drop-in for 0.7.1: works with any core 0.7, no configuration change. Editing a
