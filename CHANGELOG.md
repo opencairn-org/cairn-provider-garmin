@@ -6,6 +6,12 @@ to follow [Semantic Versioning](https://semver.org/). Dates are ISO-8601.
 
 ## [Unreleased]
 
+## [0.7.3] — 2026-12-11
+
+Drop-in for 0.7.2, works with any core 0.7. Built on cairn-provider-sdk 0.7.2;
+pairs well with core 0.7.7, which now flags accounts that need
+re-authorisation.
+
 ### Fixed
 - A job still rate-limited after about four hours of waiting out Garmin's
   login lockout now fails at once. It raised a plain error, which
