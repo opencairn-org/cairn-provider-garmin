@@ -129,7 +129,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cairn-provider-sdk", url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.1/cairn_provider_sdk-0.7.1-py3-none-any.whl" },
+    { name = "cairn-provider-sdk", url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.2/cairn_provider_sdk-0.7.2-py3-none-any.whl" },
     { name = "garminconnect", specifier = ">=0.3" },
     { name = "protobuf", specifier = ">=7.35" },
 ]
@@ -152,15 +152,15 @@ dev = [
 
 [[package]]
 name = "cairn-provider-sdk"
-version = "0.7.1"
-source = { url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.1/cairn_provider_sdk-0.7.1-py3-none-any.whl" }
+version = "0.7.2"
+source = { url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.2/cairn_provider_sdk-0.7.2-py3-none-any.whl" }
 dependencies = [
     { name = "nats-py" },
     { name = "protobuf" },
     { name = "requests" },
 ]
 wheels = [
-    { url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.1/cairn_provider_sdk-0.7.1-py3-none-any.whl", hash = "sha256:510138749363a7ee0010af69afb5145984c5555ffc25027594585b85c744b396" },
+    { url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.2/cairn_provider_sdk-0.7.2-py3-none-any.whl", hash = "sha256:a33fb33a3fd294f5e2929a44bd605761054c72dc901a814dbd03bbe4cef5e6a1" },
 ]
 
 [package.metadata]

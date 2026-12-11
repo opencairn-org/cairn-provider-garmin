@@ -6,7 +6,7 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.14,<3.15"
 dependencies = [
-    "cairn-provider-sdk>=0.7.1,<0.8",
+    "cairn-provider-sdk>=0.7.2,<0.8",
     "garminconnect>=0.3",
     "protobuf>=7.35",
 ]
@@ -33,7 +33,7 @@ package = false
 
 [tool.uv.sources]
 # The wheel of the SDK's GitHub release (not on PyPI); uv.lock holds its hash.
-cairn-provider-sdk = { url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.1/cairn_provider_sdk-0.7.1-py3-none-any.whl" }
+cairn-provider-sdk = { url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.2/cairn_provider_sdk-0.7.2-py3-none-any.whl" }
 
 [tool.ruff]
 line-length = 120
