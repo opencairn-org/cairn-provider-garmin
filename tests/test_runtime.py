@@ -28,7 +28,6 @@ from cairn_garmin.garmin_client import (
     TOKEN_FILE,
     GarminClient,
     LoginFailed,
-    LoginRateLimited,
     login_key,
 )
 from tests.fakes import (
@@ -261,7 +260,7 @@ def test_rate_limited_login_waits_out_the_lockout(garmin: C.Config) -> None:
 
     # About 4 h of lockout: the job fails instead of circulating.
     late = Job.of({"ext_id": "7", "account_id": "acc-1"}, delivered=runtime.RATE_LIMITED_MAX_DELIVERIES)
-    with pytest.raises(LoginRateLimited):
+    with pytest.raises(TerminalJobError):
         asyncio.run(wk._handle_fetch_source(late))
 
 

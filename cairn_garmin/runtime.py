@@ -64,7 +64,9 @@ def _settle_login_failures[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P,
         except LoginRateLimited as e:
             job = next((a for a in args if isinstance(a, Job)), None)
             if job is not None and job.delivered >= RATE_LIMITED_MAX_DELIVERIES:
-                raise  # a plain failure: the SDK terminates the job instead of circulating it
+                # Terminal, not a plain failure: the SDK no longer counts the
+                # deferrals against its retry budget, so it would retry again.
+                raise TerminalJobError(f"Garmin login still rate-limited: {e}") from e
             raise RetryLaterError(e.retry_after_s, "garmin_login_rate_limited") from e
 
     return run
