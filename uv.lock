@@ -130,7 +130,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cairn-provider-sdk", url = "https://github.com/opencairn-org/cairn-provider-sdk-python/releases/download/v0.7.1/cairn_provider_sdk-0.7.1-py3-none-any.whl" },
-    { name = "garminconnect", specifier = ">=0.2.19" },
+    { name = "garminconnect", specifier = ">=0.3" },
     { name = "protobuf", specifier = ">=7.35" },
 ]
 

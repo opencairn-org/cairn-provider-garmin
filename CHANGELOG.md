@@ -6,6 +6,43 @@ to follow [Semantic Versioning](https://semver.org/). Dates are ISO-8601.
 
 ## [Unreleased]
 
+### Fixed
+- Editing a Garmin connection takes effect on the next job without a worker
+  restart ([opencairn-org/cairn-core#299](https://github.com/opencairn-org/cairn-core/issues/299)).
+  The worker cached each account's client with the credentials of its first
+  job, so after a wrong email was corrected it kept logging in with the old
+  one until Garmin answered 429. Credentials are now fetched for every job
+  and the client is rebuilt when they change.
+- A login Garmin rejects fails the job at once and is not tried again with
+  the same credentials for an hour, so a backlog of queued jobs costs one
+  login instead of one per delivery. A rate-limited login pauses every
+  account's credential logins for 15 minutes (accounts with stored tokens
+  still resume them) and puts the job back for that long instead of retrying
+  every minute; after about four hours of that the job fails.
+  Any other failed login (network, Cloudflare, 5xx) is not retried for two
+  minutes. A refused session (401/403 from the API) only resets the session;
+  the job is retried.
+- `import_metrics` logs in before the first day, and a failed login fails the
+  job; before, the per-day calls each ran the login, read its failure as no
+  data and acknowledged the job empty.
+- Each login keeps its tokens in its own directory,
+  `<account_id>/<sha256 of the email, first 16 hex>/`, so a changed email
+  never resumes another Garmin account's session; once a new login succeeds,
+  the account's other login directories are removed. Tokens at the account
+  level (earlier releases, hand-seeded MFA stores) move into the directory of
+  the login that uses them first.
+- The `CAIRN_GARMIN_EMAIL`/`CAIRN_GARMIN_PASSWORD` fallback applies only to
+  jobs without an account, as documented; before, a failed credentials
+  request ran a user's job with the operator's login.
+- `account_gone` and `needs_reauth` replies to the credentials request fail
+  the job at once; other credential errors are still retried. Account ids
+  that are not a plain path segment are refused.
+- A failed login is no longer followed by a second credential login in the
+  same attempt (garminconnect 0.3 already falls back to one).
+
+### Changed
+- Requires garminconnect 0.3 or later.
+
 ## [0.7.1] — 2026-11-06
 
 Built on [cairn-provider-sdk](https://github.com/opencairn-org/cairn-provider-sdk-python)

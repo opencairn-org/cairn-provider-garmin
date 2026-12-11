@@ -3,24 +3,35 @@ import_gear, parse_blob, reconcile and import_metrics handlers.
 
 The SDK owns the NATS runtime (connection, presence, manifest, consumers,
 claim-checked results, failure envelopes). Per-user Garmin credentials are
-fetched fresh per account via cairn.creds.garmin.get (never queued in a job).
+fetched fresh per job via cairn.creds.garmin.get (never queued in a job).
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from cairn.worker.v1 import worker_service_pb2 as w
-from cairn_provider_sdk import CredentialsError, Job, ParserTooOldError, TerminalJobError, parser_allows
+from cairn_provider_sdk import (
+    CredentialsError,
+    Job,
+    ParserTooOldError,
+    RetryLaterError,
+    TerminalJobError,
+    parser_allows,
+)
 from cairn_provider_sdk import Worker as SDKWorker
 from cairn_provider_sdk import reconcile as R
 
 from . import config as C
 from . import mapping
-from .garmin_client import GarminClient
+from .garmin_client import Cooldown, GarminClient, LoginRateLimited, LoginRejected
 from .manifest import manifest, provider_meta
 
 log = logging.getLogger("cairn.garmin")
@@ -28,6 +39,35 @@ log = logging.getLogger("cairn.garmin")
 DISCOVER_SUBJECT = C.DISCOVER_SUBJECT
 CREDS_SUBJECT = C.CREDS_SUBJECT
 PER_PAGE = 50
+# Creds replies only the user can fix: the connection is deleted or needs re-entry.
+CREDS_TERMINAL = frozenset({"account_gone", "needs_reauth"})
+# Core's account ids are UUIDs; anything else must not reach a path.
+ACCOUNT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+# Retry-later deliveries of a rate-limited job before it fails instead (~4 h at 15 min).
+RATE_LIMITED_MAX_DELIVERIES = 16
+
+Creds = tuple[str, str]
+
+
+def _settle_login_failures[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    """A rejected login fails the job for good and a rate-limited one waits out
+    the lockout; any other failed login is retried like any error. The client
+    holds each, so queued jobs do not log in again meanwhile."""
+
+    @functools.wraps(fn)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return await fn(*args, **kwargs)
+        except LoginRejected as e:
+            raise TerminalJobError(str(e)) from e
+        except LoginRateLimited as e:
+            job = next((a for a in args if isinstance(a, Job)), None)
+            if job is not None and job.delivered >= RATE_LIMITED_MAX_DELIVERIES:
+                raise  # a plain failure: the SDK terminates the job instead of circulating it
+            raise RetryLaterError(e.retry_after_s, "garmin_login_rate_limited") from e
+
+    return run
 
 
 class Worker(SDKWorker):
@@ -44,8 +84,9 @@ class Worker(SDKWorker):
     def __init__(self, cfg: C.Config) -> None:
         super().__init__(C.IDENTITY, cfg, manifest=manifest, provider_meta=provider_meta)
         self.cfg: C.Config = cfg
-        self._clients: dict[str, GarminClient] = {}  # account_id → client
+        self._clients: dict[str, tuple[Creds, GarminClient]] = {}  # account_id → (creds, client)
         self._coalescer = R.Coalescer(self.RECONCILE_COALESCE_S)
+        self._login_cooldown = Cooldown()
         self.handle("fetch_source", self._handle_fetch_source)
         self.handle("import_metrics", self._handle_import_metrics)
         self.handle("parse_blob", self._handle_parse_blob)
@@ -55,26 +96,49 @@ class Worker(SDKWorker):
 
     # --- credentials + client cache ---
     async def _client_for(self, account_id: str) -> GarminClient:
-        if account_id in self._clients:
-            return self._clients[account_id]
-        email, password = await self._fetch_creds(account_id)
-        garth_home = f"{self.cfg.garth_home}/{account_id or 'default'}"
-        client = GarminClient(email, password, garth_home)
-        self._clients[account_id] = client
+        home = self._account_home(account_id)
+        # Creds are fetched every time so an edited connection applies to the
+        # next job; the client (and its Garmin session) lives while they match.
+        try:
+            creds = await self._fetch_creds(account_id)
+        except TerminalJobError:
+            self._clients.pop(account_id, None)
+            raise
+        cached = self._clients.get(account_id)
+        if cached is not None and cached[0] == creds:
+            return cached[1]
+        client = GarminClient(*creds, home, self._login_cooldown, lambda: self._is_current(account_id, client))
+        self._clients[account_id] = (creds, client)
         return client
 
-    async def _fetch_creds(self, account_id: str) -> tuple[str, str]:
-        if account_id and self.nc is not None:
-            try:
-                creds = await self.fetch_creds(account_id)
-                return creds.client_id, creds.client_secret
-            except CredentialsError:
-                pass  # logged by the SDK; the env fallback below
-        if self.cfg.garmin_email and self.cfg.garmin_password:
-            return self.cfg.garmin_email, self.cfg.garmin_password
-        raise RuntimeError(f"no Garmin credentials for account {account_id}")
+    def _is_current(self, account_id: str, client: GarminClient) -> bool:
+        cached = self._clients.get(account_id)
+        return cached is not None and cached[1] is client
+
+    def _account_home(self, account_id: str) -> str:
+        name = account_id or "default"  # the env-fallback account
+        root = Path(self.cfg.garth_home).resolve()
+        home = (root / name).resolve()
+        if not ACCOUNT_ID.fullmatch(name) or home.parent != root:
+            raise TerminalJobError(f"invalid account id {account_id!r}")
+        return str(home)
+
+    async def _fetch_creds(self, account_id: str) -> Creds:
+        if not account_id or self.nc is None:
+            # The dev fallback never stands in for a connection's own login.
+            if self.cfg.garmin_email and self.cfg.garmin_password:
+                return self.cfg.garmin_email, self.cfg.garmin_password
+            raise RuntimeError(f"no Garmin credentials for account {account_id!r}")
+        try:
+            creds = await self.fetch_creds(account_id)
+        except CredentialsError as e:
+            if e.reason in CREDS_TERMINAL:
+                raise TerminalJobError(f"no Garmin credentials for account {account_id}: {e.reason}") from e
+            raise  # transient: redelivered
+        return creds.client_id, creds.client_secret
 
     # --- discover (request/reply): list activities for a page ---
+    @_settle_login_failures
     async def discover(self, req: dict[str, Any]) -> dict[str, Any]:
         account_id = req.get("account_id", "")
         page = max(int(req.get("start_page", 1) or 1), 1)
@@ -91,6 +155,7 @@ class Worker(SDKWorker):
         return {"items": items, "next_page": page + 1}
 
     # --- fetch_source (pull): import one activity ---
+    @_settle_login_failures
     async def _handle_fetch_source(self, job: Job) -> None:
         d = job.data
         ext_id = d.get("ext_id")
@@ -132,6 +197,7 @@ class Worker(SDKWorker):
             log.warning("activity gear lookup failed for %s: %s", ext_id, e)
             return None
 
+    @_settle_login_failures
     async def _handle_import_gear(self, job: Job) -> None:
         d = job.data
         account_id = d.get("account_id", "")
@@ -178,6 +244,7 @@ class Worker(SDKWorker):
         log.info("re-parsed activity %s for user %s", ext_id, d.get("user_id"))
 
     # --- reconcile (pull): catch new activity since the watermark ---
+    @_settle_login_failures
     async def _handle_reconcile(self, job: Job) -> None:
         d = job.data
         account_id = d.get("account_id", "")
@@ -230,11 +297,14 @@ class Worker(SDKWorker):
             offset += page_size
         return enqueued, high_water
 
+    @_settle_login_failures
     async def _handle_import_metrics(self, job: Job) -> None:
         d = job.data
         account_id = d.get("account_id", "")
         user_id = d.get("user_id", "")
         client = await self._client_for(account_id)
+        # Up front: the per-day metric calls treat their own failures as no data.
+        await asyncio.to_thread(client.login)
         since = datetime.fromtimestamp(int(d.get("since_unix", 0)), tz=UTC).date()
         until = datetime.fromtimestamp(int(d.get("until_unix", 0)), tz=UTC).date()
 

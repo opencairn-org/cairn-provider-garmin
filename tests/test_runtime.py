@@ -5,19 +5,44 @@ envelopes, release rules) is tested in cairn-provider-sdk."""
 import asyncio
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from cairn.v1 import activity_pb2 as a
 from cairn.v1 import gear_pb2 as g
 from cairn.worker.v1 import worker_service_pb2 as w
-from cairn_provider_sdk import Job, ParserTooOldError, TerminalJobError, archive
+from cairn_provider_sdk import CredentialsError, Job, ParserTooOldError, RetryLaterError, TerminalJobError, archive
 from cairn_provider_sdk.archive import ResultRef
+from garminconnect import (
+    GarminConnectAuthenticationError,
+    GarminConnectConnectionError,
+    GarminConnectTooManyRequestsError,
+)
 from google.protobuf import json_format
 
 from cairn_garmin import config as C
 from cairn_garmin import mapping, runtime
-from tests.fakes import FakeJS, FakeKV, FakeNC, Responder, job_result, make_worker
+from cairn_garmin.garmin_client import (
+    RATE_LIMITED_HOLD_S,
+    TOKEN_FILE,
+    GarminClient,
+    LoginFailed,
+    LoginRateLimited,
+    login_key,
+)
+from tests.fakes import (
+    FAKE_CREDS,
+    FakeGarmin,
+    FakeJS,
+    FakeKV,
+    FakeNC,
+    Responder,
+    creds_reply,
+    http_error,
+    job_result,
+    make_worker,
+)
 
 START_MS = 1_700_000_000_000
 
@@ -25,6 +50,9 @@ START_MS = 1_700_000_000_000
 class FakeClient:
     def __init__(self) -> None:
         self.days: list[str] = []
+
+    def login(self) -> None:
+        pass
 
     def list_activities(self, start: int, limit: int) -> list[dict[str, Any]]:
         if start:
@@ -130,25 +158,147 @@ def test_discover_lists_a_page() -> None:
 
 
 def test_discover_reports_errors() -> None:
-    wk, _ = make_worker()  # no client, no creds
-    assert "no Garmin credentials" in discover(wk, {"account_id": "acc-9"})["error"]
+    wk, _ = make_worker()  # no client, core does not answer
+    assert "creds for acc-9" in discover(wk, {"account_id": "acc-9"})["error"]
+    assert "no Garmin credentials" in discover(wk, {"account_id": ""})["error"]
 
 
 def test_creds_come_from_the_server() -> None:
-    nc = FakeNC({C.CREDS_SUBJECT: {"email": "a@b", "password": "pw"}})
+    nc = FakeNC({C.CREDS_SUBJECT: creds_reply("a@b")})
     wk, _ = make_worker(nc=nc)
     client = asyncio.run(wk._client_for("acc-2"))
     assert client._email == "a@b"
-    assert client._garth_home == "/nonexistent/acc-2"
-    assert asyncio.run(wk._client_for("acc-2")) is client  # cached
-    assert len(nc.requests) == 1
+    assert client.token_dir == Path("/nonexistent/acc-2") / login_key("a@b")
+    assert asyncio.run(wk._client_for("acc-2")) is client  # unchanged creds: cached
+    assert len(nc.requests) == 2  # asked every time
 
 
-@pytest.mark.parametrize("reply", [{"error": "revoked"}, RuntimeError("no responders")])
-def test_creds_fall_back_to_env(reply: dict[str, Any] | Exception) -> None:
+@pytest.mark.parametrize("edited", [creds_reply("new@b"), creds_reply("a@b", "new")])
+def test_edited_creds_rebuild_the_client(edited: dict[str, str]) -> None:
+    nc = FakeNC({C.CREDS_SUBJECT: [creds_reply("a@b"), edited]})
+    wk, _ = make_worker(nc=nc)
+    old = asyncio.run(wk._client_for("acc-2"))
+    new = asyncio.run(wk._client_for("acc-2"))
+    assert new is not old
+    assert (new._email, new._password) == (edited["client_id"], edited["client_secret"])
+
+
+@pytest.mark.parametrize("reason", sorted(runtime.CREDS_TERMINAL))
+def test_terminal_creds_error_drops_the_client(reason: str) -> None:
+    wk, _ = make_worker(nc=FakeNC({C.CREDS_SUBJECT: {"error": reason}}))
+    wk._clients = {"acc-1": (FAKE_CREDS, cast(GarminClient, FakeClient()))}
+    with pytest.raises(TerminalJobError, match=reason):
+        asyncio.run(wk._handle_fetch_source(job(ext_id="7", account_id="acc-1")))
+    assert wk._clients == {}
+
+
+@pytest.mark.parametrize("reply", [{"error": "transient"}, RuntimeError("no responders")])
+def test_transient_creds_error_is_retried_without_the_cached_client(reply: dict[str, Any] | Exception) -> None:
+    client = FakeClient()
+    cached = (FAKE_CREDS, cast(GarminClient, client))
+    wk, _ = make_worker(nc=FakeNC({C.CREDS_SUBJECT: reply}))
+    wk._clients = {"acc-1": cached}
+    with pytest.raises(CredentialsError):
+        asyncio.run(wk._handle_import_metrics(job(account_id="acc-1", since_unix=0, until_unix=0)))
+    assert client.days == []
+    assert wk._clients == {"acc-1": cached}  # kept for when core answers again
+
+
+def test_env_creds_only_for_jobs_without_an_account() -> None:
     cfg = C.Config(garmin_email="dev@b", garmin_password="pw", garth_home="/t")
-    wk, _ = make_worker(nc=FakeNC({C.CREDS_SUBJECT: reply}), cfg=cfg)
-    assert asyncio.run(wk._fetch_creds("acc-3")) == ("dev@b", "pw")
+    nc = FakeNC({C.CREDS_SUBJECT: {"error": "transient"}})
+    wk, _ = make_worker(nc=nc, cfg=cfg)
+    assert asyncio.run(wk._fetch_creds("")) == ("dev@b", "pw")
+    assert nc.requests == []
+    with pytest.raises(CredentialsError):  # never the operator's login for a user's connection
+        asyncio.run(wk._fetch_creds("acc-3"))
+
+
+@pytest.mark.parametrize("account_id", ["../x", "a/b", "..", ".hidden", "x" * 129])
+def test_unsafe_account_id_is_refused(account_id: str) -> None:
+    nc = FakeNC({C.CREDS_SUBJECT: creds_reply("a@b")})
+    wk, _ = make_worker(nc=nc)
+    with pytest.raises(TerminalJobError, match="invalid account id"):
+        asyncio.run(wk._client_for(account_id))
+    assert nc.requests == []
+
+
+def test_api_auth_failure_is_retried() -> None:
+    class Refused(FakeClient):
+        def get_activity(self, ext_id: str) -> dict[str, Any]:
+            raise http_error(403)
+
+    wk, _ = make_worker(Refused())
+    with pytest.raises(RuntimeError, match="http"):  # not terminal: a 403 may be a network block
+        asyncio.run(wk._handle_fetch_source(job(ext_id="7", account_id="acc-1")))
+    assert "acc-1" in wk._clients
+
+
+# --- the issue flow against garminconnect's login (opencairn-org/cairn-core#299) ---
+@pytest.fixture
+def garmin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> C.Config:
+    FakeGarmin.install(monkeypatch)
+    return C.Config(garmin_email="", garmin_password="", garth_home=str(tmp_path))
+
+
+def test_rejected_login_is_tried_once_per_creds(garmin: C.Config) -> None:
+    FakeGarmin.login_error = GarminConnectAuthenticationError("401")
+    wk, _ = make_worker(nc=FakeNC({C.CREDS_SUBJECT: creds_reply("wrong@b")}), cfg=garmin)
+    for ext_id in ("1", "2", "3"):
+        with pytest.raises(TerminalJobError, match="rejected the login"):
+            asyncio.run(wk._handle_fetch_source(job(ext_id=ext_id, account_id="acc-1")))
+    assert FakeGarmin.credential_logins == ["wrong@b"]
+
+
+def test_rate_limited_login_waits_out_the_lockout(garmin: C.Config) -> None:
+    FakeGarmin.login_error = GarminConnectTooManyRequestsError("429")
+    wk, _ = make_worker(nc=FakeNC({C.CREDS_SUBJECT: creds_reply("e@b")}), cfg=garmin)
+    for account_id in ("acc-1", "acc-1", "acc-2"):  # the lockout is the worker's, not the account's
+        with pytest.raises(RetryLaterError) as info:
+            asyncio.run(wk._handle_fetch_source(job(ext_id="7", account_id=account_id)))
+        assert 0 < info.value.delay_s <= RATE_LIMITED_HOLD_S
+    assert FakeGarmin.credential_logins == ["e@b"]
+
+    # About 4 h of lockout: the job fails instead of circulating.
+    late = Job.of({"ext_id": "7", "account_id": "acc-1"}, delivered=runtime.RATE_LIMITED_MAX_DELIVERIES)
+    with pytest.raises(LoginRateLimited):
+        asyncio.run(wk._handle_fetch_source(late))
+
+
+def test_stale_client_never_removes_the_current_login(garmin: C.Config) -> None:
+    wk, _ = make_worker(nc=FakeNC({C.CREDS_SUBJECT: [creds_reply("old@b"), creds_reply("new@b")]}), cfg=garmin)
+    stale = asyncio.run(wk._client_for("acc-1"))  # still held by an in-flight job
+    current = asyncio.run(wk._client_for("acc-1"))  # after the user switched accounts
+    current.login()
+    stale.login()  # e.g. a re-login after a refused session
+    assert FakeGarmin.credential_logins == ["new@b", "old@b"]
+    assert (current.token_dir / TOKEN_FILE).read_text() == "new@b"
+
+
+def test_failed_login_fails_the_metrics_job(garmin: C.Config) -> None:
+    FakeGarmin.login_error = GarminConnectConnectionError("All login strategies exhausted")
+    wk, js = make_worker(nc=FakeNC({C.CREDS_SUBJECT: creds_reply("e@b")}), cfg=garmin)
+    ten_days = job(account_id="acc-1", since_unix=0, until_unix=9 * 86_400)
+    for _ in range(2):  # the second delivery is held: no new login
+        with pytest.raises(LoginFailed):
+            asyncio.run(wk._handle_import_metrics(ten_days))
+    assert FakeGarmin.credential_logins == ["e@b"]
+    assert js.published == []
+
+
+def test_edited_email_logs_in_with_the_new_one(garmin: C.Config) -> None:
+    FakeGarmin.login_error = GarminConnectAuthenticationError("401")
+    replies = [creds_reply("wrong@b"), creds_reply("right@b"), creds_reply("right@b")]
+    wk, _ = make_worker(nc=FakeNC({C.CREDS_SUBJECT: replies}), cfg=garmin)
+    assert "rejected the login" in discover(wk, {"account_id": "acc-1"})["error"]
+
+    FakeGarmin.login_error = None  # the user fixes the email; no worker restart
+    assert discover(wk, {"account_id": "acc-1"})["items"][0]["external_id"] == "1"
+    assert discover(wk, {"account_id": "acc-1", "start_page": 2}) == {"items": [], "complete": True}
+    assert FakeGarmin.credential_logins == ["wrong@b", "right@b"]
+    home = Path(garmin.garth_home) / "acc-1"
+    assert (home / login_key("right@b") / TOKEN_FILE).read_text() == "right@b"
+    assert not (home / login_key("wrong@b") / TOKEN_FILE).exists()
 
 
 def test_fetch_source_publishes_activity_with_stream(uploads: list[bytes]) -> None:
