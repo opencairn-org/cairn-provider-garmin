@@ -6,6 +6,13 @@ to follow [Semantic Versioning](https://semver.org/). Dates are ISO-8601.
 
 ## [Unreleased]
 
+## [0.7.2] — 2026-12-11
+
+Drop-in for 0.7.1: works with any core 0.7, no configuration change. Editing a
+Garmin connection now takes effect without a worker restart, and a wrong login
+no longer drives Garmin into rate-limiting the worker. Thanks to
+@ccronemberger for the report ([opencairn-org/cairn-core#299](https://github.com/opencairn-org/cairn-core/issues/299)).
+
 ### Fixed
 - Editing a Garmin connection takes effect on the next job without a worker
   restart ([opencairn-org/cairn-core#299](https://github.com/opencairn-org/cairn-core/issues/299)).
