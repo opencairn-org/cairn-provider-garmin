@@ -7,7 +7,7 @@ license = "Apache-2.0"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "cairn-provider-sdk>=0.7.1,<0.8",
-    "garminconnect>=0.2.19",
+    "garminconnect>=0.3",
     "protobuf>=7.35",
 ]
 

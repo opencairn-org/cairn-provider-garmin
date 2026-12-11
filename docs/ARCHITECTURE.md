@@ -25,8 +25,9 @@ the server presigns. The handlers and settings are listed in the
 
 - The only contract with the server is the proto messages plus the NATS
   subjects, both from the SDK. There is no code dependency on cairn-core.
-- Garmin credentials are never part of a job: the worker requests them per
-  account on `cairn.creds.garmin.get` and caches only the resulting client.
+- Garmin credentials are never part of a job: the worker requests them for
+  every job on `cairn.creds.garmin.get` and reuses the account's client only
+  while they are unchanged.
 - Blob storage is reached only via presigned URLs from the server; the worker
   holds no storage credentials.
 
@@ -35,14 +36,18 @@ the server presigns. The handlers and settings are listed in the
 1. The server schedules a job on `cairn.jobs.<kind>.garmin` in the `CAIRN_JOBS`
    stream; the worker pulls it with a durable consumer.
 2. The handler resolves the account's `GarminClient` (credentials RPC, token
-   store under `$CAIRN_GARTH_HOME/<account_id>`) and calls Garmin in a thread.
+   store under `$CAIRN_GARTH_HOME/<account_id>/<login key>`) and calls Garmin
+   in a thread.
 3. `mapping` turns the responses into `WorkerEvent`s; `fetch_source` also
    archives the raw response for later `parse_blob` re-mapping.
 4. The `JobResult` is published to `cairn.results.<kind>.garmin`. Results with
    events are uploaded to the blob store first and only a `payload_ref`
    envelope travels over NATS.
 5. A failing job is NAKed with a delay and terminated after five deliveries
-   with a failure envelope that carries the real error.
+   with a failure envelope that carries the real error. A login Garmin
+   rejects, or a connection core reports gone or needing re-authorization, is
+   terminated at once; a rate-limited login is NAKed for the lockout, which
+   holds every account's credential logins (stored sessions still resume).
 
 ## Decisions
 

@@ -1,92 +1,244 @@
-"""Thin wrapper over garminconnect with token-store resume.
+"""Thin wrapper over garminconnect with a per-login token store.
 
-Garmin has no public activity OAuth API; garminconnect uses Garth SSO
-(email/password → cached OAuth1/2 tokens). Tokens are persisted under garth_home
-so we don't re-login per job. MFA accounts need a one-time interactive login to
-seed the token store.
+Garmin has no public activity OAuth API; garminconnect logs in with the email
+and password and keeps the session tokens. They are stored per account and
+login under garth_home so jobs resume the session instead of logging in. MFA
+accounts need a one-time interactive login to seed the token store.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
+import re
+import shutil
+import threading
+import time
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, Concatenate
 
-from garminconnect import Garmin, GarminConnectAuthenticationError
+from garminconnect import Garmin, GarminConnectAuthenticationError, GarminConnectTooManyRequestsError
 
 log = logging.getLogger("cairn.garmin")
 
 JSON = dict[str, Any]
 
+# garminconnect's token file inside a token directory.
+TOKEN_FILE = "garmin_tokens.json"  # noqa: S105 — a file name
+# A rejected login is not tried again with the same credentials for this long:
+# an edit builds a new client at once, and garminconnect also reports some
+# transient failures as rejections (it matches error strings).
+REJECTED_HOLD_S = 3600.0
+# Every login attempt inside Garmin's lockout extends it.
+RATE_LIMITED_HOLD_S = 900.0
+# Any other failed login (every strategy blocked or erroring): long enough that
+# the queued jobs behind it do not each run the full strategy chain again.
+LOGIN_FAILED_HOLD_S = 120.0
+_LOGIN_DIR = re.compile(r"[0-9a-f]{16}")
+
+
+class LoginError(Exception):
+    """The credential login failed; the client refuses to retry for retry_after_s."""
+
+    def __init__(self, message: str, retry_after_s: float) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+class LoginRejected(LoginError):
+    """Garmin refused the email/password or asked for MFA."""
+
+
+class LoginRateLimited(LoginError):
+    """Garmin answered the login with 429 (or its 427 block)."""
+
+
+class LoginFailed(LoginError):
+    """The login failed for another reason (network, Cloudflare, 5xx)."""
+
+
+class Cooldown:
+    """A login lockout shared by a worker's clients: Garmin rate-limits logins
+    per client address, not per account."""
+
+    def __init__(self) -> None:
+        self._until = 0.0
+
+    def left(self) -> float:
+        return self._until - time.monotonic()
+
+    def start(self, seconds: float) -> None:
+        self._until = max(self._until, time.monotonic() + seconds)
+
+
+def login_key(email: str) -> str:
+    """The token directory of a login; Garmin emails are case-insensitive."""
+    return hashlib.sha256(email.strip().casefold().encode()).hexdigest()[:16]
+
 
 class GarminClient:
-    def __init__(self, email: str, password: str, garth_home: str) -> None:
+    def __init__(
+        self,
+        email: str,
+        password: str,
+        account_home: str,
+        cooldown: Cooldown | None = None,
+        is_current: Callable[[], bool] = lambda: True,
+    ) -> None:
         self._email = email
         self._password = password
-        self._garth_home = garth_home
+        self._account_home = Path(account_home)
+        # Per login, so a changed email never resumes another Garmin account's session.
+        self.token_dir = self._account_home / login_key(email)
         self._api: Garmin | None = None
+        self._held: tuple[LoginError, float] | None = None  # failed login, retry deadline
+        self._cooldown = cooldown or Cooldown()
+        # False once the account's connection moved to other credentials.
+        self._is_current = is_current
+        # One login at a time: handlers for the same account run concurrently.
+        self._lock = threading.Lock()
 
     def _client(self) -> Garmin:
-        if self._api is not None:
-            return self._api
+        with self._lock:
+            if self._api is not None:
+                return self._api
+            if self._held is not None:
+                err, until = self._held
+                if (left := until - time.monotonic()) > 0:
+                    raise type(err)(str(err), left)
+            self._adopt_legacy_tokens()
+            api = self._resume() if self._cooldown.left() > 0 else self._login()
+            self._held = None
+            self._api = api
+            if self._is_current():  # a stale client must not remove the current login's tokens
+                self._remove_other_logins()
+            return api
+
+    def _login(self) -> Garmin:
         api = Garmin(self._email, self._password)
         try:
-            api.login(self._garth_home)  # resume cached tokens if present
-        except Exception:  # noqa: BLE001
-            api.login()  # fresh SSO
-            try:
-                api.client.dump(self._garth_home)
-            except Exception as e:  # noqa: BLE001
-                log.warning("could not persist Garmin tokens to %s (next job logs in again): %s", self._garth_home, e)
-        self._api = api
+            # Resumes the stored tokens, else logs in with the credentials and stores them.
+            api.login(str(self.token_dir))
+        except GarminConnectAuthenticationError as e:
+            raise self._hold(LoginRejected(f"Garmin rejected the login: {e}", REJECTED_HOLD_S)) from e
+        except GarminConnectTooManyRequestsError as e:
+            # Also a 429 on the profile fetch after a resume: garminconnect
+            # raises the same error for both, so the cooldown errs on the safe side.
+            self._cooldown.start(RATE_LIMITED_HOLD_S)
+            raise LoginRateLimited(f"Garmin rate-limited the login: {e}", RATE_LIMITED_HOLD_S) from e
+        except Exception as e:
+            raise self._hold(LoginFailed(f"Garmin login failed: {e}", LOGIN_FAILED_HOLD_S)) from e
         return api
 
+    def _resume(self) -> Garmin:
+        """During the login lockout only stored tokens are used: without
+        credentials garminconnect cannot fall back to an SSO login."""
+        left = self._cooldown.left()
+        if not (self.token_dir / TOKEN_FILE).is_file():
+            raise LoginRateLimited("Garmin rate-limited the last login", left)
+        api = Garmin()
+        try:
+            api.login(str(self.token_dir))
+        except Exception as e:
+            raise LoginRateLimited(f"stored Garmin session not resumable during the login lockout: {e}", left) from e
+        return api
+
+    def login(self) -> None:
+        """Log in (or resume the session) now, so a failure fails the job up front."""
+        self._client()
+
+    def _hold(self, err: LoginError) -> LoginError:
+        self._held = (err, time.monotonic() + err.retry_after_s)
+        return err
+
+    def _adopt_legacy_tokens(self) -> None:
+        """Stores from before per-login directories, and hand-seeded MFA
+        stores, hold the tokens at the account level: the login that runs
+        first takes them."""
+        legacy = self._account_home / TOKEN_FILE
+        target = self.token_dir / TOKEN_FILE
+        if not legacy.is_file() or target.exists():
+            return
+        try:
+            self.token_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.replace(legacy, target)
+        except OSError as e:
+            log.warning("could not move the Garmin tokens in %s: %s", self._account_home, e)
+
+    def _remove_other_logins(self) -> None:
+        """Other logins' directories hold refresh tokens of a Garmin account
+        this connection no longer uses."""
+        try:
+            stale = [
+                d
+                for d in self._account_home.iterdir()
+                if d != self.token_dir and _LOGIN_DIR.fullmatch(d.name) and d.is_dir() and not d.is_symlink()
+            ]
+            for d in stale:
+                shutil.rmtree(d)
+        except OSError as e:
+            log.warning("could not remove old Garmin logins in %s: %s", self._account_home, e)
+
+    def _call[**P, T](self, fn: Callable[Concatenate[Garmin, P], T], *args: P.args, **kwargs: P.kwargs) -> T:
+        api = self._client()
+        try:
+            return fn(api, *args, **kwargs)
+        except Exception as e:
+            if is_auth_failure(e):
+                # The session was refused (revoked token, network block): the
+                # next call resumes or logs in again; the job retries as usual.
+                with self._lock:
+                    if self._api is api:
+                        self._api = None
+            raise
+
     def list_activities(self, start: int = 0, limit: int = 50) -> list[JSON]:
-        acts = self._client().get_activities(start, limit)
+        acts = self._call(Garmin.get_activities, start, limit)
         return [a for a in acts if isinstance(a, dict)] if isinstance(acts, list) else []
 
     def get_activity(self, activity_id: str) -> JSON:
-        return self._client().get_activity(activity_id)
+        return self._call(Garmin.get_activity, activity_id)
 
     def get_activity_details(self, activity_id: str) -> JSON:
         # maxchart/maxpoly default to full resolution.
-        return self._client().get_activity_details(activity_id)
+        return self._call(Garmin.get_activity_details, activity_id)
 
     # --- gear ---
     def _profile_number(self) -> str:
-        api = self._client()
-        pid = api.profile_id or (api.get_user_profile() or {}).get("id")
+        pid = self._call(lambda api: api.profile_id or (api.get_user_profile() or {}).get("id"))
         if not pid:
             raise RuntimeError("garmin profile id unavailable")
         return str(pid)
 
     def gear(self) -> list[JSON]:
         """The account's gear list, retired included."""
-        return _as_list(self._client().get_gear(self._profile_number()))
+        return _as_list(self._call(Garmin.get_gear, self._profile_number()))
 
     def gear_defaults(self) -> list[JSON]:
         """Per-activity-type default gear entries."""
-        return _as_list(self._client().get_gear_defaults(self._profile_number()))
+        return _as_list(self._call(Garmin.get_gear_defaults, self._profile_number()))
 
     def activity_gear(self, activity_id: str) -> list[JSON]:
         """Gear recorded on one activity (usually zero or one item)."""
-        return _as_list(self._client().get_activity_gear(activity_id))
+        return _as_list(self._call(Garmin.get_activity_gear, activity_id))
 
     # --- health metrics (daily) ---
     def hrv(self, day: str) -> JSON | None:
-        return _safe(lambda: self._client().get_hrv_data(day))
+        return _safe(lambda: self._call(Garmin.get_hrv_data, day))
 
     def sleep(self, day: str) -> JSON | None:
-        return _safe(lambda: self._client().get_sleep_data(day))
+        return _safe(lambda: self._call(Garmin.get_sleep_data, day))
 
     def resting_hr(self, day: str) -> JSON | None:
-        return _safe(lambda: self._client().get_rhr_day(day))
+        return _safe(lambda: self._call(Garmin.get_rhr_day, day))
 
     def steps(self, day: str) -> list[JSON] | None:
-        return _safe(lambda: self._client().get_steps_data(day))
+        return _safe(lambda: self._call(Garmin.get_steps_data, day))
 
     def weight(self, start: str, end: str) -> JSON | None:
-        return _safe(lambda: self._client().get_body_composition(start, end))
+        return _safe(lambda: self._call(Garmin.get_body_composition, start, end))
 
     def daily_health(self, day: str) -> dict[str, float]:
         """Return {canonical DataType: scalar} for one YYYY-MM-DD."""
@@ -176,25 +328,22 @@ def _latest_weight_kg(wt: JSON) -> float | None:
 
 
 def _http_status(e: Exception) -> int | None:
-    # garth wraps the requests error in .error; garminconnect >= 0.3 and
-    # requests expose .response directly. Explicit None checks: a non-2xx
-    # requests.Response is falsy.
-    resp = getattr(getattr(e, "error", None), "response", None)
-    if resp is None:
-        resp = getattr(e, "response", None)
-    return getattr(resp, "status_code", None)
+    # garminconnect's connection errors and requests errors carry the response.
+    return getattr(getattr(e, "response", None), "status_code", None)
+
+
+def is_auth_failure(e: Exception) -> bool:
+    """Garmin refused the session (revoked or expired tokens, a 401/403)."""
+    return isinstance(e, GarminConnectAuthenticationError) or _http_status(e) in (401, 403)
 
 
 def _safe[T](fn: Callable[[], T]) -> T | None:
-    """Treat a failed metric call as "no data" — except auth failures, which
-    must surface so the job fails instead of importing an empty day."""
+    """Treat a failed metric call as "no data", except a failed login or a
+    refused session, which must fail the job instead of importing an empty day."""
     try:
         return fn()
-    except GarminConnectAuthenticationError:
-        raise
     except Exception as e:
-        status = _http_status(e)
-        if status in (401, 403):
+        if isinstance(e, LoginError) or is_auth_failure(e):
             raise
-        log.debug("garmin metric call failed (status %s): %s", status, e)
+        log.debug("garmin metric call failed (status %s): %s", _http_status(e), e)
         return None

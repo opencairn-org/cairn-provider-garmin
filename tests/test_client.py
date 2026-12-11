@@ -1,121 +1,186 @@
-"""GarminClient: token-store resume, fresh-login token dump, metric error handling."""
+"""GarminClient: per-login token store, login failures held, session resets, metric error handling."""
 
-from types import SimpleNamespace
-from typing import Any, ClassVar
+from pathlib import Path
 
 import pytest
-from garminconnect import GarminConnectAuthenticationError
+from garminconnect import (
+    GarminConnectAuthenticationError,
+    GarminConnectConnectionError,
+    GarminConnectTooManyRequestsError,
+)
 
-from cairn_garmin import garmin_client
-from cairn_garmin.garmin_client import GarminClient, _http_status, _safe
-
-
-class FakeStore:
-    def __init__(self, fail: bool = False) -> None:
-        self.fail = fail
-        self.dumped: list[str] = []
-
-    def dump(self, path: str) -> None:
-        if self.fail:
-            raise OSError("read-only")
-        self.dumped.append(path)
-
-
-class FakeGarmin:
-    """Records logins; a tokenstore login fails unless `resume` is set."""
-
-    instances: ClassVar[list[FakeGarmin]] = []
-    resume = True
-    dump_fails = False
-
-    def __init__(self, email: str, password: str) -> None:
-        self.logins: list[str | None] = []
-        self.client = FakeStore(self.dump_fails)
-        FakeGarmin.instances.append(self)
-
-    def login(self, tokenstore: str | None = None) -> None:
-        self.logins.append(tokenstore)
-        if tokenstore and not self.resume:
-            raise FileNotFoundError(tokenstore)
-
-    def get_activities(self, start: int, limit: int) -> Any:
-        return [{"activityId": 1}, "junk"]
-
-    def get_activity(self, activity_id: str) -> dict[str, Any]:
-        return {"activityId": activity_id}
-
-    def get_activity_details(self, activity_id: str) -> dict[str, Any]:
-        return {"metricDescriptors": []}
-
-    def get_hrv_data(self, day: str) -> dict[str, Any]:
-        return {"hrvSummary": {"lastNightAvg": 60}}
-
-    def get_sleep_data(self, day: str) -> dict[str, Any]:
-        raise RuntimeError("no sleep data")
-
-    def get_rhr_day(self, day: str) -> dict[str, Any]:
-        return {"restingHeartRate": 50}
-
-    def get_steps_data(self, day: str) -> list[dict[str, Any]]:
-        return [{"steps": 10}, {"steps": 5}]
-
-    def get_body_composition(self, start: str, end: str) -> dict[str, Any]:
-        return {"dateWeightList": [{"weight": 80000}]}
+from cairn_garmin.garmin_client import (
+    LOGIN_FAILED_HOLD_S,
+    RATE_LIMITED_HOLD_S,
+    REJECTED_HOLD_S,
+    TOKEN_FILE,
+    Cooldown,
+    GarminClient,
+    LoginFailed,
+    LoginRateLimited,
+    LoginRejected,
+    _http_status,
+    _safe,
+    login_key,
+)
+from tests.fakes import FakeGarmin, http_error
 
 
 @pytest.fixture(autouse=True)
 def fake_garmin(monkeypatch: pytest.MonkeyPatch) -> None:
-    FakeGarmin.instances = []
-    FakeGarmin.resume = True
-    FakeGarmin.dump_fails = False
-    monkeypatch.setattr(garmin_client, "Garmin", FakeGarmin)
+    FakeGarmin.install(monkeypatch)
 
 
-def test_resumes_cached_tokens_once() -> None:
-    c = GarminClient("e", "p", "/tokens/acc")
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    return tmp_path / "acc"
+
+
+def _tokens(home: Path, email: str) -> Path:
+    return home / login_key(email) / TOKEN_FILE
+
+
+def test_credential_login_stores_tokens_per_login(home: Path) -> None:
+    c = GarminClient("e@b", "p", str(home))
     c.get_activity("1")
-    c.get_activity_details("1")
-    (api,) = FakeGarmin.instances
-    assert api.logins == ["/tokens/acc"]
-    assert api.client.dumped == []
+    c.get_activity("2")
+    assert FakeGarmin.credential_logins == ["e@b"]
+    assert _tokens(home, "e@b").read_text() == "e@b"
 
 
-def test_fresh_login_persists_tokens() -> None:
-    FakeGarmin.resume = False
-    GarminClient("e", "p", "/tokens/acc").get_activity("1")
-    (api,) = FakeGarmin.instances
-    assert api.logins == ["/tokens/acc", None]
-    assert api.client.dumped == ["/tokens/acc"]
+def test_resumes_stored_tokens(home: Path) -> None:
+    GarminClient("e@b", "p", str(home)).get_activity("1")
+    GarminClient("e@b", "new-password", str(home)).get_activity("1")
+    assert FakeGarmin.credential_logins == ["e@b"]
+    assert FakeGarmin.instances[-1].session == "e@b"
 
 
-def test_token_dump_failure_is_not_fatal() -> None:
-    FakeGarmin.resume = False
-    FakeGarmin.dump_fails = True
-    assert GarminClient("e", "p", "/ro").get_activity("7") == {"activityId": "7"}
+def test_login_key_normalises_the_email() -> None:
+    assert login_key(" E@B.com ") == login_key("e@b.com") != login_key("f@b.com")
 
 
-def test_list_activities_keeps_dicts_only() -> None:
-    assert GarminClient("e", "p", "/t").list_activities() == [{"activityId": 1}]
+def test_new_login_never_resumes_and_then_removes_the_old_tokens(home: Path) -> None:
+    GarminClient("old@b", "p", str(home)).get_activity("1")
+    (home / "other").mkdir()
+    GarminClient("new@b", "p", str(home)).get_activity("1")
+    assert FakeGarmin.credential_logins == ["old@b", "new@b"]
+    assert FakeGarmin.instances[-1].session == "new@b"
+    assert not _tokens(home, "old@b").parent.exists()
+    assert _tokens(home, "new@b").exists()
+    assert (home / "other").is_dir()  # only login directories are removed
 
 
-def test_daily_health_skips_failed_metrics() -> None:
-    out = GarminClient("e", "p", "/t").daily_health("2026-01-01")
+def test_legacy_tokens_move_to_the_login_dir(home: Path) -> None:
+    home.mkdir()
+    (home / TOKEN_FILE).write_text("e@b")  # seeded by hand, or from an earlier release
+    GarminClient("e@b", "p", str(home)).get_activity("1")
+    assert FakeGarmin.credential_logins == []
+    assert not (home / TOKEN_FILE).exists()
+    assert _tokens(home, "e@b").read_text() == "e@b"
+
+
+def test_legacy_tokens_never_replace_a_login_dir(home: Path) -> None:
+    GarminClient("e@b", "p", str(home)).get_activity("1")
+    (home / TOKEN_FILE).write_text("legacy")
+    GarminClient("e@b", "p", str(home)).get_activity("1")
+    assert FakeGarmin.instances[-1].session == "e@b"
+    assert (home / TOKEN_FILE).read_text() == "legacy"
+
+
+@pytest.mark.parametrize(
+    ("err", "raised", "hold"),
+    [
+        (GarminConnectAuthenticationError("401"), LoginRejected, REJECTED_HOLD_S),
+        (GarminConnectConnectionError("All login strategies exhausted"), LoginFailed, LOGIN_FAILED_HOLD_S),
+    ],
+)
+def test_failed_login_is_held(home: Path, err: Exception, raised: type[Exception], hold: float) -> None:
+    FakeGarmin.login_error = err
+    c = GarminClient("e@b", "p", str(home))
+    with pytest.raises(raised) as first:
+        c.get_activity("1")
+    with pytest.raises(raised) as second:
+        c.list_activities()
+    assert FakeGarmin.credential_logins == ["e@b"]  # one login, then held
+    assert first.value.__cause__ is err
+    assert second.value.retry_after_s <= first.value.retry_after_s == hold  # type: ignore[attr-defined]
+    assert c._held is not None
+    c._held = (c._held[0], 0.0)  # hold over: Garmin is asked again
+    FakeGarmin.login_error = None
+    assert c.get_activity("1") == {"activityId": "1"}
+    assert FakeGarmin.credential_logins == ["e@b", "e@b"]
+
+
+def test_rate_limited_login_cools_down_every_account(tmp_path: Path) -> None:
+    cooldown = Cooldown()
+    FakeGarmin.login_error = GarminConnectTooManyRequestsError("429")
+    with pytest.raises(LoginRateLimited) as first:
+        GarminClient("a@b", "p", str(tmp_path / "a"), cooldown).get_activity("1")
+    FakeGarmin.login_error = None
+    with pytest.raises(LoginRateLimited) as second:
+        GarminClient("b@b", "p", str(tmp_path / "b"), cooldown).get_activity("1")
+    assert FakeGarmin.credential_logins == ["a@b"]
+    assert 0 < second.value.retry_after_s <= first.value.retry_after_s == RATE_LIMITED_HOLD_S
+
+
+def test_login_cooldown_still_resumes_stored_tokens(tmp_path: Path) -> None:
+    cooldown = Cooldown()
+    GarminClient("a@b", "p", str(tmp_path / "a")).get_activity("1")  # stores a@b's tokens
+    cooldown.start(RATE_LIMITED_HOLD_S)
+
+    resumed = GarminClient("a@b", "p", str(tmp_path / "a"), cooldown)
+    assert resumed.get_activity("1") == {"activityId": "1"}
+    assert FakeGarmin.instances[-1].email == ""  # tokens only: no credentials to fall back on
+    assert FakeGarmin.instances[-1].session == "a@b"
+
+    with pytest.raises(LoginRateLimited):  # no stored tokens: would need the SSO login
+        GarminClient("b@b", "p", str(tmp_path / "b"), cooldown).get_activity("1")
+    FakeGarmin.resume_error = GarminConnectAuthenticationError("token rejected")
+    with pytest.raises(LoginRateLimited):  # refused tokens: likewise
+        GarminClient("a@b", "p", str(tmp_path / "a"), cooldown).get_activity("1")
+    assert FakeGarmin.credential_logins == ["a@b"]  # only the one before the lockout
+
+
+@pytest.mark.parametrize("err", [GarminConnectAuthenticationError("expired"), http_error(401), http_error(403)])
+def test_refused_session_resumes_on_the_next_call(home: Path, err: Exception) -> None:
+    c = GarminClient("e@b", "p", str(home))
+    c.get_activity("1")
+    FakeGarmin.api_error = err
+    with pytest.raises(type(err)):
+        c.get_activity("2")
+    FakeGarmin.api_error = None
+    c.get_activity("3")
+    assert len(FakeGarmin.instances) == 2  # a fresh session, from the stored tokens
+    assert FakeGarmin.credential_logins == ["e@b"]
+
+
+def test_other_api_errors_keep_the_session(home: Path) -> None:
+    c = GarminClient("e@b", "p", str(home))
+    FakeGarmin.api_error = http_error(500)
+    with pytest.raises(RuntimeError):
+        c.get_activity("1")
+    FakeGarmin.api_error = None
+    c.get_activity("2")
+    assert len(FakeGarmin.instances) == 1
+
+
+def test_daily_health_fails_on_a_rejected_login(home: Path) -> None:
+    FakeGarmin.login_error = GarminConnectAuthenticationError("401")
+    with pytest.raises(LoginRejected):
+        GarminClient("e@b", "p", str(home)).daily_health("2026-01-01")
+
+
+def test_list_activities_keeps_dicts_only(home: Path) -> None:
+    assert GarminClient("e", "p", str(home)).list_activities() == [{"activityId": 1, "owner": "e"}]
+
+
+def test_daily_health_skips_failed_metrics(home: Path) -> None:
+    out = GarminClient("e", "p", str(home)).daily_health("2026-01-01")
     assert out == {"HRV": 60.0, "RestingHR": 50.0, "Steps": 15.0, "Weight": 80.0}
 
 
-def _http_error(status: int, wrapped: bool) -> Exception:
-    e = RuntimeError("http")
-    resp = SimpleNamespace(status_code=status)
-    if wrapped:
-        e.error = SimpleNamespace(response=resp)  # type: ignore[attr-defined]
-    else:
-        e.response = resp  # type: ignore[attr-defined]
-    return e
-
-
-def test_http_status_reads_wrapped_and_direct_errors() -> None:
-    assert _http_status(_http_error(429, wrapped=True)) == 429
-    assert _http_status(_http_error(404, wrapped=False)) == 404
+def test_http_status_reads_the_response() -> None:
+    assert _http_status(http_error(429)) == 429
     assert _http_status(RuntimeError("plain")) is None
 
 
@@ -125,7 +190,7 @@ def _raise(e: Exception) -> None:
 
 @pytest.mark.parametrize(
     "err",
-    [GarminConnectAuthenticationError("expired"), _http_error(401, wrapped=True), _http_error(403, wrapped=False)],
+    [GarminConnectAuthenticationError("expired"), http_error(401), http_error(403), LoginRejected("no", 1)],
 )
 def test_safe_surfaces_auth_failures(err: Exception) -> None:
     with pytest.raises(type(err)):
@@ -133,5 +198,5 @@ def test_safe_surfaces_auth_failures(err: Exception) -> None:
 
 
 def test_safe_maps_other_failures_to_none() -> None:
-    assert _safe(lambda: _raise(_http_error(500, wrapped=False))) is None
+    assert _safe(lambda: _raise(http_error(500))) is None
     assert _safe(lambda: 3) == 3

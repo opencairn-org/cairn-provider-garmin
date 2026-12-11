@@ -243,6 +243,9 @@ class RecentClient:
     def __init__(self) -> None:
         self.start_ms = int(datetime.now(UTC).timestamp() * 1000) - 3_600_000
 
+    def login(self) -> None:
+        pass
+
     def list_activities(self, start: int, limit: int) -> list[dict[str, Any]]:
         return [] if start else [{"activityId": 7, "beginTimestamp": self.start_ms}]
 
@@ -321,7 +324,7 @@ def test_worker_runs_under_standard_template(env: Env, blob_url: str, caplog: py
         ajs = admin.jetstream()
         wk = runtime.Worker(C.Config(nats_url=env.url, garth_home="/nonexistent", **env.worker_auth))
         wk.MAX_DELIVERIES = 1
-        wk._clients = {ACCOUNT: cast(GarminClient, RecentClient())}
+        wk._clients = {ACCOUNT: (("e@x", "pw"), cast(GarminClient, RecentClient()))}  # the creds responder's
         run = asyncio.create_task(wk.run())
 
         async def consumers_ready() -> bool:

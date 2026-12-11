@@ -35,10 +35,13 @@ coverage floor, the dependency audit, the image build and fleetlint; see
 
 ### MFA accounts
 
-The worker cannot answer an MFA prompt. Seed the Garth token store once with an
-interactive login, then point the worker at it. Tokens live under
+The worker cannot answer an MFA prompt. Seed the token store once with an
+interactive login, then point the worker at it. Write the tokens to
 `$CAIRN_GARTH_HOME/<account_id>`, where `<account_id>` is the `account_id` the
-server puts in that connection's jobs (`default` for the env-var dev fallback):
+server puts in that connection's jobs (`default` for the env-var dev fallback);
+on first use the worker moves them into the directory it keeps per login,
+`<account_id>/<login key>/`, so a changed email never resumes them (once a new
+login succeeds, the account's other login directories are removed):
 
 ```bash
 export CAIRN_GARMIN_EMAIL=you@example.com CAIRN_GARMIN_PASSWORD=...
@@ -48,7 +51,8 @@ uv run python -c "import os; from garminconnect import Garmin; g = Garmin(os.env
 The command prompts `MFA code:` on the terminal. Mount the resulting directory
 into the container (the image sets `CAIRN_GARTH_HOME=/data/garth` and declares
 `/data` as a volume); the worker resumes from the cached tokens and refreshes
-them itself.
+them itself. A worker that already tried the login without them waits up to an
+hour before trying again; restart it to pick the tokens up at once.
 
 The image runs as the unprivileged user `cairn` (uid/gid 10001), so the token
 directory must be readable and writable by that uid (`chown -R 10001:10001`, or
@@ -67,8 +71,8 @@ All settings are read from the environment in `cairn_garmin/config.py`.
 | `CAIRN_WORKER_INSTANCE_ID` | random 12-hex id | Per-replica presence key. Set to the pod name so a restart reuses its key. |
 | `CAIRN_HEARTBEAT_INTERVAL_S` | `20` | Presence heartbeat interval. |
 | `CAIRN_PULL_BATCH` | `4` | Jobs fetched per pull. |
-| `CAIRN_GARMIN_EMAIL` / `CAIRN_GARMIN_PASSWORD` | empty | Dev fallback credentials, used only when a job carries no account. |
-| `CAIRN_GARTH_HOME` | `~/.cache/cairn-garth` (`/data/garth` in the image) | Garth token store root; one subdirectory per account. |
+| `CAIRN_GARMIN_EMAIL` / `CAIRN_GARMIN_PASSWORD` | empty | Dev fallback credentials, used only when a job carries no account (never in place of a connection's own login). |
+| `CAIRN_GARTH_HOME` | `~/.cache/cairn-garth` (`/data/garth` in the image) | Token store root; one subdirectory per account, and in it one per login. |
 | `CAIRN_GARMIN_FETCH_ACTIVITY_GEAR` | `true` | Look up the gear recorded on each fetched activity (one extra call per activity). |
 | `CAIRN_PROTO_PATH` | `./proto` | Location of the generated proto stubs. |
 
@@ -154,7 +158,12 @@ Handlers in `cairn_garmin/runtime.py`:
 
 Event-carrying results are claim-checked through the blob store; jobs that keep
 failing are terminated after five deliveries with a failure envelope carrying
-the real error.
+the real error. A login Garmin rejects fails the job at once and is not tried
+again with the same credentials for an hour (editing the connection retries at
+once). A rate-limited login pauses every account's credential logins for 15
+minutes (stored sessions still resume) and puts the job back for that long, for
+at most about four hours. Any other failed
+login is not retried for two minutes and fails the job like any error.
 
 Per-user credentials are delivered via `cairn.creds.garmin.get` (the
 connection's `client_id`/`client_secret`, i.e. the Garmin Connect login; core
