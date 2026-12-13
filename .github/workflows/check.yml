@@ -1,12 +1,12 @@
 # Runs `make check`, the definition of green: ruff, mypy strict, tests with a
 # coverage floor, audit (pip-audit, licenses, deptry, lockfile, gitleaks), the
 # image build with an import smoke test, and fleetlint.
+# build.yml calls this workflow as the gate before it publishes an image from main or a v* tag.
 # Actions are pinned to commit SHAs; Renovate keeps the pins current.
 name: check
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: "17 6 * * 1"   # weekly: catches new vulnerabilities in unchanged code

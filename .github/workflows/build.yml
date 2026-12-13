@@ -42,47 +42,14 @@ env:
   IMAGE: ghcr.io/opencairn-org/cairn-provider-garmin
 
 jobs:
-  # Unprivileged gate: the full check passes, and a tag is on main.
-  verify:
-    name: make check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: false     # a publishing run does not read caches other runs wrote
-      - run: uv python install
-      - name: gitleaks, pinned and checksum-verified
-        env:
-          # renovate: datasource=github-releases depName=gitleaks/gitleaks
-          GITLEAKS_VERSION: v8.30.1
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin"
-          v=${GITLEAKS_VERSION#v}
-          base="https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}"
-          curl -sSfLO "${base}/gitleaks_${v}_linux_x64.tar.gz"
-          curl -sSfL "${base}/gitleaks_${v}_checksums.txt" | grep " gitleaks_${v}_linux_x64.tar.gz$" | sha256sum -c -
-          tar -xzf "gitleaks_${v}_linux_x64.tar.gz" -C "$HOME/.local/bin" gitleaks
-          rm "gitleaks_${v}_linux_x64.tar.gz"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Verify a tag is on main and the check passes
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag not on main"; exit 1; }
-          fi
-          make tools
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          make check
+  # Unprivileged gate: the full check.
+  check:
+    uses: ./.github/workflows/check.yml # zizmor: ignore[self-repository] -- the documented relative form
 
   build-push:
     name: Build & push cairn-provider-garmin
     runs-on: ubuntu-latest
-    needs: verify
+    needs: check
     outputs:
       digest: ${{ steps.build.outputs.digest }}   # for the release job
     timeout-minutes: 30
@@ -94,7 +61,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0             # the tag check needs main
           persist-credentials: false
+
+      - name: Tag is on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag not on main"; exit 1; }
 
       - name: Commit time for reproducible timestamps
         id: epoch
