@@ -17,7 +17,7 @@ from cairn_provider_sdk import config as sdk_config
 PROVIDER = "garmin"
 PACKAGE = "cairn.workers.garmin"
 DATASET_VERSION = 1
-VERSION = "1.2"  # 1.1: gear id per activity; 1.2: gear read from the archive
+VERSION = "1.3"  # 1.1: gear id per activity; 1.2: gear read from the archive; 1.3: multisport legs, transitions
 
 # Release tag written into the image at build time (Dockerfile); "" in dev.
 # Core requires the same major.minor (core ADR 0005).

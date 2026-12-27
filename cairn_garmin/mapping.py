@@ -36,6 +36,26 @@ _SPORT = {
 }
 
 
+def _sport(type_key: str) -> tuple[a.ActivityType, a.Discipline, bool]:
+    """Garmin's change-overs are transition_v2, swimToBikeTransition_v2 and the like."""
+    if "transition" in type_key.lower():
+        return (a.ACTIVITY_TYPE_TRANSITION, a.DISCIPLINE_UNSPECIFIED, False)
+    return _SPORT.get(type_key, (a.ACTIVITY_TYPE_WORKOUT, a.DISCIPLINE_UNSPECIFIED, False))
+
+
+def child_ids(act: JSON) -> list[str]:
+    """Garmin's ids of the legs of a multisport activity, in order; [] for any
+    other. The parent (typeKey multi_sport) lists them in metadataDTO.childIds."""
+    raw = (act.get("metadataDTO") or {}).get("childIds") or act.get("childIds")
+    return [str(i) for i in raw if i is not None] if isinstance(raw, list) else []
+
+
+def is_leg(act: JSON) -> bool:
+    """A listed activity that is a leg of a multisport activity: it is
+    imported with its parent, never on its own."""
+    return bool(act.get("parentId") or (act.get("metadataDTO") or {}).get("parentId"))
+
+
 def _ts(epoch_ms: int | None) -> timestamp_pb2.Timestamp | None:
     if epoch_ms is None:
         return None
@@ -91,7 +111,7 @@ def activity_payload(act: JSON) -> a.ActivitySourcePayload:
     # get_activities (list) is flat; get_activity nests under summaryDTO/activityTypeDTO.
     m = {**(act.get("summaryDTO") or {}), **act}
     type_key = ((act.get("activityType") or act.get("activityTypeDTO") or {}) or {}).get("typeKey", "")
-    at, disc, virtual = _SPORT.get(type_key, (a.ACTIVITY_TYPE_WORKOUT, a.DISCIPLINE_UNSPECIFIED, False))
+    at, disc, virtual = _sport(type_key)
 
     p = a.ActivitySourcePayload(
         type=at,
@@ -341,11 +361,17 @@ def metric_event(user_id: str, account_id: str, key: str, day_ms: int, value: fl
     return w.WorkerEvent(type=w.WORKER_EVENT_TYPE_METRIC, metric=im)
 
 
-def envelope(activity: JSON, details: JSON | None, gear: list[JSON] | None) -> JSON:
+def envelope(activity: JSON, details: JSON | None, gear: list[JSON] | None, legs: list[JSON] | None = None) -> JSON:
     """The archived envelope: every input the parser reads (core ADR 0005).
     gear is None when the per-activity lookup was skipped or failed, [] when
     Garmin recorded none; archives of parser <= 1.1 have no "gear" key.
+
+    legs is set for a multisport activity only: one {"activity", "details",
+    "gear"} per child, in order. activity is then the parent, and its details
+    and gear are not fetched.
     """
+    if legs:
+        return archive.envelope(C.IDENTITY, activity=activity, details=details, gear=gear, legs=legs)
     return archive.envelope(C.IDENTITY, activity=activity, details=details, gear=gear)
 
 
@@ -353,14 +379,43 @@ def parse_archive(env: JSON, *, user_id: str, account_id: str, ext_id: str, blob
     """The parser proper: an archived envelope in, events out. Import and
     re-parse both run it, so a re-parse reproduces the import. Its output is
     pinned per parser version by tests/test_parser_golden.py.
+
+    A multisport archive gives one activity per leg (core 0.8). The first leg
+    takes the parent's id as its external id, so the id core asked for comes
+    back; the others take Garmin's ids of the children. All share the parent's
+    id as multisport_group. ext_id is not used for them: a re-parse may be
+    asked for any leg and must give the same events.
     """
     act = env.get("activity") or {}
-    details = env.get("details")
-    # Absent (before parser 1.2) or None: the gear was not looked up, which is
-    # not "no gear"; core keeps a previous import's gear.
-    raw_gear = env.get("gear")
+    legs = [leg for leg in env.get("legs") or [] if isinstance(leg, dict)]
+    if not legs:
+        ref = w.ExternalRef(user_id=user_id, provider="garmin", external_account_id=account_id, external_id=str(ext_id))
+        return _activity_events(act, env.get("details"), env.get("gear"), ref, blob_id)
+
+    group = str(act.get("activityId") or ext_id)
+    events: list[w.WorkerEvent] = []
+    for i, leg in enumerate(legs):
+        leg_act = leg.get("activity") or {}
+        leg_id = group if i == 0 else str(leg_act.get("activityId") or f"{group}#{i + 1}")
+        ref = w.ExternalRef(user_id=user_id, provider="garmin", external_account_id=account_id, external_id=leg_id)
+        leg_events = _activity_events(leg_act, leg.get("details"), leg.get("gear"), ref, blob_id)
+        p = leg_events[-1].activity.payload
+        p.multisport_group, p.multisport_leg_index, p.multisport_leg_count = group, i + 1, len(legs)
+        if not p.title:
+            p.title = act.get("activityName") or ""
+        if p.timezone == "UTC":  # the children often carry no zone of their own
+            p.timezone = _timezone(act)
+        events.extend(leg_events)
+    return events
+
+
+def _activity_events(
+    act: JSON, details: JSON | None, raw_gear: list[JSON] | None, ref: w.ExternalRef, blob_id: str
+) -> list[w.WorkerEvent]:
+    """One activity and the gear it references. raw_gear absent (before parser
+    1.2) or None: the gear was not looked up, which is not "no gear"; core
+    keeps a previous import's gear."""
     gear = raw_gear or []
-    ref = w.ExternalRef(user_id=user_id, provider="garmin", external_account_id=account_id, external_id=str(ext_id))
     imported = w.ImportedActivity(ref=ref, payload=activity_payload(act))
     if raw_gear is None:
         imported.payload.gear_unknown = True
@@ -372,6 +427,6 @@ def parse_archive(env: JSON, *, user_id: str, account_id: str, ext_id: str, blob
     if blob_id:
         imported.raw_blob_id = blob_id
     # GEAR events precede the activity that references them.
-    events = [gear_event(user_id, account_id, rec) for rec in gear if rec.get("uuid")]
+    events = [gear_event(ref.user_id, ref.external_account_id, rec) for rec in gear if rec.get("uuid")]
     events.append(w.WorkerEvent(type=w.WORKER_EVENT_TYPE_ACTIVITY, activity=imported))
     return events

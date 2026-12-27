@@ -1,0 +1,383 @@
+{
+ "version": 1,
+ "provenance": {
+  "provider": "garmin",
+  "worker_name": "garmin-fetcher",
+  "worker_version": "1.3",
+  "package": "cairn.workers.garmin",
+  "archived_at": "2026-12-27T12:00:00+00:00"
+ },
+ "activity": {
+  "activityId": 3000001,
+  "activityName": "Synthetic triathlon",
+  "description": "fixture",
+  "isMultiSportParent": true,
+  "activityTypeDTO": {
+   "typeKey": "multi_sport"
+  },
+  "timeZoneUnitDTO": {
+   "unitKey": "Europe/Berlin"
+  },
+  "metadataDTO": {
+   "childIds": [
+    3000002,
+    3000003,
+    3000004,
+    3000005,
+    3000006
+   ],
+   "childActivityTypes": [
+    "open_water_swimming",
+    "transition_v2",
+    "road_biking",
+    "transition_v2",
+    "running"
+   ]
+  },
+  "summaryDTO": {
+   "startTimeGMT": "2026-07-04T07:30:00.0",
+   "distance": 25950.0,
+   "duration": 4650.0,
+   "elapsedDuration": 4650.0,
+   "movingDuration": 4650.0
+  }
+ },
+ "details": null,
+ "gear": null,
+ "legs": [
+  {
+   "activity": {
+    "activityId": 3000002,
+    "activityName": "Synthetic triathlon - Swim",
+    "activityTypeDTO": {
+     "typeKey": "open_water_swimming"
+    },
+    "metadataDTO": {
+     "parentId": 3000001
+    },
+    "summaryDTO": {
+     "startTimeGMT": "2026-07-04T07:30:00.0",
+     "distance": 750.0,
+     "duration": 600.0,
+     "elapsedDuration": 600.0,
+     "movingDuration": 600.0,
+     "averageHR": 140.0,
+     "maxHR": 160.0
+    },
+    "timeZoneUnitDTO": {
+     "unitKey": "Europe/Berlin"
+    }
+   },
+   "details": {
+    "metricDescriptors": [
+     {
+      "key": "directTimestamp",
+      "metricsIndex": 0
+     },
+     {
+      "key": "sumDistance",
+      "metricsIndex": 1
+     },
+     {
+      "key": "directHeartRate",
+      "metricsIndex": 2
+     }
+    ],
+    "activityDetailMetrics": [
+     {
+      "metrics": [
+       1783150200000,
+       0.0,
+       130
+      ]
+     },
+     {
+      "metrics": [
+       1783150500000,
+       375.0,
+       140
+      ]
+     },
+     {
+      "metrics": [
+       1783150800000,
+       750.0,
+       150
+      ]
+     }
+    ]
+   },
+   "gear": []
+  },
+  {
+   "activity": {
+    "activityId": 3000003,
+    "activityName": "",
+    "activityTypeDTO": {
+     "typeKey": "transition_v2"
+    },
+    "metadataDTO": {
+     "parentId": 3000001
+    },
+    "summaryDTO": {
+     "startTimeGMT": "2026-07-04T07:40:00.0",
+     "distance": 120.0,
+     "duration": 90.0,
+     "elapsedDuration": 90.0,
+     "movingDuration": 90.0,
+     "averageHR": 141.0,
+     "maxHR": 161.0
+    }
+   },
+   "details": {
+    "metricDescriptors": [
+     {
+      "key": "directTimestamp",
+      "metricsIndex": 0
+     },
+     {
+      "key": "sumDistance",
+      "metricsIndex": 1
+     },
+     {
+      "key": "directHeartRate",
+      "metricsIndex": 2
+     }
+    ],
+    "activityDetailMetrics": [
+     {
+      "metrics": [
+       1783150800000,
+       0.0,
+       131
+      ]
+     },
+     {
+      "metrics": [
+       1783150845000,
+       60.0,
+       141
+      ]
+     },
+     {
+      "metrics": [
+       1783150890000,
+       120.0,
+       151
+      ]
+     }
+    ]
+   },
+   "gear": []
+  },
+  {
+   "activity": {
+    "activityId": 3000004,
+    "activityName": "Synthetic triathlon - Bike",
+    "activityTypeDTO": {
+     "typeKey": "road_biking"
+    },
+    "metadataDTO": {
+     "parentId": 3000001
+    },
+    "summaryDTO": {
+     "startTimeGMT": "2026-07-04T07:41:30.0",
+     "distance": 20000.0,
+     "duration": 2400.0,
+     "elapsedDuration": 2400.0,
+     "movingDuration": 2400.0,
+     "averageHR": 142.0,
+     "maxHR": 162.0,
+     "averagePower": 210.0,
+     "maxPower": 480.0
+    },
+    "timeZoneUnitDTO": {
+     "unitKey": "Europe/Berlin"
+    }
+   },
+   "details": {
+    "metricDescriptors": [
+     {
+      "key": "directTimestamp",
+      "metricsIndex": 0
+     },
+     {
+      "key": "sumDistance",
+      "metricsIndex": 1
+     },
+     {
+      "key": "directHeartRate",
+      "metricsIndex": 2
+     }
+    ],
+    "activityDetailMetrics": [
+     {
+      "metrics": [
+       1783150890000,
+       0.0,
+       132
+      ]
+     },
+     {
+      "metrics": [
+       1783152090000,
+       10000.0,
+       142
+      ]
+     },
+     {
+      "metrics": [
+       1783153290000,
+       20000.0,
+       152
+      ]
+     }
+    ]
+   },
+   "gear": [
+    {
+     "uuid": "aaaa-1",
+     "gearTypeName": "Bike",
+     "gearStatusName": "active",
+     "displayName": "Tri bike",
+     "gearMakeName": "Synthetic",
+     "gearModelName": "T1"
+    }
+   ]
+  },
+  {
+   "activity": {
+    "activityId": 3000005,
+    "activityName": "",
+    "activityTypeDTO": {
+     "typeKey": "transition_v2"
+    },
+    "metadataDTO": {
+     "parentId": 3000001
+    },
+    "summaryDTO": {
+     "startTimeGMT": "2026-07-04T08:21:30.0",
+     "distance": 80.0,
+     "duration": 60.0,
+     "elapsedDuration": 60.0,
+     "movingDuration": 60.0,
+     "averageHR": 143.0,
+     "maxHR": 163.0
+    }
+   },
+   "details": {
+    "metricDescriptors": [
+     {
+      "key": "directTimestamp",
+      "metricsIndex": 0
+     },
+     {
+      "key": "sumDistance",
+      "metricsIndex": 1
+     },
+     {
+      "key": "directHeartRate",
+      "metricsIndex": 2
+     }
+    ],
+    "activityDetailMetrics": [
+     {
+      "metrics": [
+       1783153290000,
+       0.0,
+       133
+      ]
+     },
+     {
+      "metrics": [
+       1783153320000,
+       40.0,
+       143
+      ]
+     },
+     {
+      "metrics": [
+       1783153350000,
+       80.0,
+       153
+      ]
+     }
+    ]
+   },
+   "gear": []
+  },
+  {
+   "activity": {
+    "activityId": 3000006,
+    "activityName": "Synthetic triathlon - Run",
+    "activityTypeDTO": {
+     "typeKey": "running"
+    },
+    "metadataDTO": {
+     "parentId": 3000001
+    },
+    "summaryDTO": {
+     "startTimeGMT": "2026-07-04T08:22:30.0",
+     "distance": 5000.0,
+     "duration": 1500.0,
+     "elapsedDuration": 1500.0,
+     "movingDuration": 1500.0,
+     "averageHR": 144.0,
+     "maxHR": 164.0
+    },
+    "timeZoneUnitDTO": {
+     "unitKey": "Europe/Berlin"
+    }
+   },
+   "details": {
+    "metricDescriptors": [
+     {
+      "key": "directTimestamp",
+      "metricsIndex": 0
+     },
+     {
+      "key": "sumDistance",
+      "metricsIndex": 1
+     },
+     {
+      "key": "directHeartRate",
+      "metricsIndex": 2
+     }
+    ],
+    "activityDetailMetrics": [
+     {
+      "metrics": [
+       1783153350000,
+       0.0,
+       134
+      ]
+     },
+     {
+      "metrics": [
+       1783154100000,
+       2500.0,
+       144
+      ]
+     },
+     {
+      "metrics": [
+       1783154850000,
+       5000.0,
+       154
+      ]
+     }
+    ]
+   },
+   "gear": [
+    {
+     "uuid": "bbbb-2",
+     "gearTypeName": "Shoes",
+     "gearStatusName": "active",
+     "displayName": "Racers",
+     "gearMakeName": "Synthetic",
+     "gearModelName": "R1"
+    }
+   ]
+  }
+ ]
+}
