@@ -104,6 +104,27 @@ real nats-server both ways: as a static user carrying the template, and through
 the auth-callout flow with a test responder that issues the user JWT the way
 core does.
 
+## Before release (lockstep with cairn-core v0.8.0)
+
+cairn-core v0.8.0 adds multisport to the worker contract. A multisport event
+(triathlon, duathlon, brick workout) is one activity per leg: every leg is its
+own `ActivitySourcePayload` with its own external id, and the legs share
+`multisport_group` (any string unique per event and account), with
+`multisport_leg_index` (from 1) and `multisport_leg_count`. The change-over
+between two legs is a payload of the new type `ACTIVITY_TYPE_TRANSITION`.
+The list below is what is left to do before the release that ships in step
+with core v0.8.0.
+
+- [ ] Update to the the Python SDK (`cairn-provider-sdk` 0.8.x) release for
+      core v0.8.0, which carries the regenerated protocol stubs.
+- [ ] State core v0.8.0 as the minimum core version (this README and the
+      release notes).
+- [ ] Add the changes to `CHANGELOG.md`.
+- [ ] Map a Garmin Connect multisport activity (a parent with child
+      activities) to one activity per leg with the group fields set, and its
+      transitions to `ACTIVITY_TYPE_TRANSITION`.
+- [ ] Add a test with a multisport fixture (parent, children, transitions).
+
 ## Versioning
 
 Three versions, defined in [core ADR 0005](https://github.com/opencairn-org/cairn-core/blob/main/docs/adr/0005-provider-versioning.md)
