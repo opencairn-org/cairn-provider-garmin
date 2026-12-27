@@ -199,3 +199,24 @@ def test_stream_ignores_descriptors_without_index() -> None:
     assert st is not None
     assert list(st.power_w) == [200]
     assert list(st.heart_rate_bpm) == []
+
+
+# --- multisport ----------------------------------------------------------------
+
+
+def test_transitions_map_to_the_transition_type() -> None:
+    for key in ("transition_v2", "swimToBikeTransition_v2", "bikeToRunTransition", "runToBikeTransition_v2"):
+        p = mapping.activity_payload({"activityType": {"typeKey": key}})
+        assert p.type == a.ACTIVITY_TYPE_TRANSITION, key
+        assert p.provider_native_type == key
+        assert not p.custom_subtype
+
+
+def test_child_ids_and_legs() -> None:
+    assert mapping.child_ids({"metadataDTO": {"childIds": [8, None, 9]}}) == ["8", "9"]
+    assert mapping.child_ids({"childIds": [8]}) == ["8"]
+    assert mapping.child_ids({"metadataDTO": {"childIds": "8"}}) == []
+    assert mapping.child_ids({"activityId": 7}) == []
+    assert mapping.is_leg({"parentId": 7})
+    assert mapping.is_leg({"metadataDTO": {"parentId": 7}})
+    assert not mapping.is_leg({"parentId": None, "metadataDTO": None})

@@ -152,7 +152,7 @@ class Worker(SDKWorker):
         items = [
             {"item_type": "activity", "external_id": str(a.get("activityId")), "item_time": _activity_time(a)}
             for a in acts
-            if a.get("activityId") is not None
+            if a.get("activityId") is not None and not mapping.is_leg(a)
         ]
         return {"items": items, "next_page": page + 1}
 
@@ -168,26 +168,44 @@ class Worker(SDKWorker):
         client = await self._client_for(account_id)
         act = await asyncio.to_thread(client.get_activity, ext_id)
 
-        details = None
-        if d.get("fetch_streams"):
-            details = await asyncio.to_thread(client.get_activity_details, ext_id)
-        # Gear is optional data: one extra call, never fails the import.
-        gear = await self._activity_gear(client, str(ext_id))
+        # A multisport activity is imported as its legs (core 0.8): the parent
+        # only names them, the data is the children's.
+        legs = await self._legs(client, mapping.child_ids(act), bool(d.get("fetch_streams")))
+        details, gear = None, None
+        if not legs:
+            if d.get("fetch_streams"):
+                details = await asyncio.to_thread(client.get_activity_details, ext_id)
+            # Gear is optional data: one extra call, never fails the import.
+            gear = await self._activity_gear(client, str(ext_id))
 
         # The archive holds every parser input, so a re-parse reproduces this
         # import (core ADR 0005). Archiving is best-effort.
-        env = mapping.envelope(act, details, gear)
+        env = mapping.envelope(act, details, gear, legs)
         blob_id, blob_size = await self.archive(user_id, str(ext_id), env)
         events = mapping.parse_archive(
             env, user_id=user_id, account_id=account_id, ext_id=str(ext_id), blob_id=blob_id or ""
         )
         if blob_id:
-            imported = events[-1].activity
-            imported.raw_content_type = "application/json"
-            imported.raw_size_bytes = blob_size
+            for event in events:  # every leg of a multisport activity references the one archive
+                if event.type == w.WORKER_EVENT_TYPE_ACTIVITY:
+                    event.activity.raw_content_type = "application/json"
+                    event.activity.raw_size_bytes = blob_size
 
         await self.publish_result(C.RESULT_SUBJECT, self.job_result(events))
-        log.info("published activity %s for user %s", ext_id, user_id)
+        log.info("published activity %s (%d leg(s)) for user %s", ext_id, max(len(legs), 1), user_id)
+
+    async def _legs(self, client: GarminClient, ids: list[str], streams: bool) -> list[dict[str, Any]]:
+        """The children of a multisport activity, each with what a single
+        activity is fetched with. A child that cannot be read fails the job:
+        an event with a leg missing would be numbered wrongly."""
+        legs: list[dict[str, Any]] = []
+        for child_id in ids:
+            leg_act = await asyncio.to_thread(client.get_activity, child_id)
+            leg_details = await asyncio.to_thread(client.get_activity_details, child_id) if streams else None
+            legs.append(
+                {"activity": leg_act, "details": leg_details, "gear": await self._activity_gear(client, child_id)}
+            )
+        return legs
 
     async def _activity_gear(self, client: GarminClient, ext_id: str) -> list[dict[str, Any]] | None:
         """None when not looked up (disabled or failed), so the archive says so."""
@@ -278,7 +296,7 @@ class Worker(SDKWorker):
                 break
             page_fully_in_window = True
             for a in acts:
-                if a.get("activityId") is None:
+                if a.get("activityId") is None or mapping.is_leg(a):
                     continue
                 ext_id = str(a["activityId"])
                 ms = mapping.start_ms(a)

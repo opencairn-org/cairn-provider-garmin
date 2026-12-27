@@ -6,6 +6,36 @@ to follow [Semantic Versioning](https://semver.org/). Dates are ISO-8601.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-27
+
+For cairn-core 0.8, which stores a multisport event as one activity per leg.
+Needs core 0.8.0 or later; core 0.7 refuses this worker, and core 0.8 refuses
+the 0.7 workers, so upgrade both together. No change to the configuration.
+The multisport mapping is built on Garmin Connect's response format and
+tested with a synthetic fixture; it has not yet run against a recorded
+multisport activity of a real account.
+
+### Added
+- A Garmin multisport activity (triathlon, duathlon, brick workout) is
+  imported as one activity per leg instead of one generic workout. The legs
+  are Garmin's child activities (`metadataDTO.childIds` of the parent), each
+  with its own summary, stream and gear. They share the parent's id as
+  `multisport_group` and are numbered in order. The first leg is filed under
+  the parent's id, the others under their own ids. One archive holds the
+  parent and all legs.
+- Garmin's transitions (`transition_v2`, `swimToBikeTransition_v2` and the
+  like) are imported as `ACTIVITY_TYPE_TRANSITION` (before, a generic
+  workout).
+- A child activity that shows up in Garmin's activity list is skipped by
+  `discover` and `reconcile`: it comes in with its parent.
+
+### Changed
+- Parser 1.3. A multisport activity imported by an earlier release stays one
+  workout until it is fetched again: its archive has no legs. A re-parse of
+  other activities gives what parser 1.2 gave.
+- Built on [cairn-provider-sdk](https://github.com/opencairn-org/cairn-provider-sdk-python)
+  0.8.0, which carries the contract of core 0.8.
+
 ## [0.7.3] — 2026-12-11
 
 Drop-in for 0.7.2, works with any core 0.7. Built on cairn-provider-sdk 0.7.2;

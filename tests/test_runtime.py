@@ -388,6 +388,88 @@ def test_import_gear_defaults_are_optional(uploads: list[bytes]) -> None:
     assert all(not list(e.gear.payload.default_for) for e in events)
 
 
+class MultisportClient(FakeClient):
+    """Activity 7 is a duathlon: its children are 8 (run), 9 (transition) and 10 (ride)."""
+
+    KINDS = {"8": "running", "9": "runToBikeTransition_v2", "10": "road_biking"}  # noqa: RUF012 — a constant
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.detail_calls: list[str] = []
+
+    def get_activity(self, ext_id: str) -> dict[str, Any]:
+        if str(ext_id) == "7":
+            return {
+                "activityId": 7,
+                "activityName": "Duathlon",
+                "beginTimestamp": START_MS,
+                "activityType": {"typeKey": "multi_sport"},
+                "metadataDTO": {"childIds": [8, 9, 10]},
+            }
+        offset = (int(ext_id) - 8) * 600_000
+        return {
+            "activityId": int(ext_id),
+            "beginTimestamp": START_MS + offset,
+            "activityType": {"typeKey": self.KINDS[str(ext_id)]},
+        }
+
+    def get_activity_details(self, ext_id: str) -> dict[str, Any]:
+        self.detail_calls.append(str(ext_id))
+        return super().get_activity_details(ext_id)
+
+
+def test_fetch_source_imports_a_multisport_activity_as_its_legs(uploads: list[bytes]) -> None:
+    client = MultisportClient()
+    wk, _ = make_worker(client)
+    asyncio.run(wk._handle_fetch_source(job(ext_id="7", account_id="acc-1", user_id="u1", fetch_streams=True)))
+
+    acts = [e.activity for e in job_result(uploads[0]).events if e.type == w.WORKER_EVENT_TYPE_ACTIVITY]
+    # The first leg answers for the id core asked for; the others are Garmin's children.
+    assert [x.ref.external_id for x in acts] == ["7", "9", "10"]
+    assert [x.payload.type for x in acts] == [
+        a.ACTIVITY_TYPE_RUN,
+        a.ACTIVITY_TYPE_TRANSITION,
+        a.ACTIVITY_TYPE_RIDE,
+    ]
+    assert [
+        (x.payload.multisport_group, x.payload.multisport_leg_index, x.payload.multisport_leg_count) for x in acts
+    ] == [
+        ("7", 1, 3),
+        ("7", 2, 3),
+        ("7", 3, 3),
+    ]
+    assert all(x.payload.title == "Duathlon" for x in acts)
+    # One archive for the whole event, referenced by every leg.
+    assert {(x.raw_blob_id, x.raw_content_type) for x in acts} == {("raw/7.json", "application/json")}
+    assert all(x.raw_size_bytes > 0 and list(x.stream.distance_m) == [0.0, 3.0] for x in acts)
+    assert client.detail_calls == ["8", "9", "10"]  # the parent's own stream is not fetched
+
+
+def test_parse_archive_of_a_multisport_event_ignores_which_leg_was_asked_for() -> None:
+    legs: list[dict[str, Any]] = [
+        {"activity": {"activityId": 8}, "details": None, "gear": None},
+        {"activity": {}, "details": None},
+    ]
+    env = mapping.envelope({"activityId": 7}, None, None, legs)
+
+    def ids(ext_id: str) -> list[str]:
+        events = mapping.parse_archive(env, user_id="u1", account_id="acc-1", ext_id=ext_id)
+        return [e.activity.ref.external_id for e in events]
+
+    assert ids("7") == ids("8") == ["7", "7#2"]  # a child without an id still gets a stable one
+
+
+def test_discover_leaves_out_the_legs_of_a_multisport_activity() -> None:
+    class Listing(FakeClient):
+        def list_activities(self, start: int, limit: int) -> list[dict[str, Any]]:
+            if start:
+                return []
+            return [{"activityId": 7, "beginTimestamp": START_MS}, {"activityId": 8, "parentId": 7}]
+
+    wk, _ = make_worker(Listing())
+    assert [i["external_id"] for i in discover(wk, {"account_id": "acc-1", "start_page": 1})["items"]] == ["7"]
+
+
 def test_fetch_source_requires_ext_id() -> None:
     wk, _ = make_worker(FakeClient())
     with pytest.raises(ValueError, match="ext_id"):

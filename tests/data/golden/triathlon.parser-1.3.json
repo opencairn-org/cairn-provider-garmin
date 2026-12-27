@@ -1,0 +1,314 @@
+[
+  {
+    "activity": {
+      "payload": {
+        "elapsedDuration": "600s",
+        "endTime": "2026-07-04T07:40:00Z",
+        "movingDuration": "600s",
+        "multisportGroup": "3000001",
+        "multisportLegCount": 5,
+        "multisportLegIndex": 1,
+        "providerNativeType": "open_water_swimming",
+        "startTime": "2026-07-04T07:30:00Z",
+        "summary": {
+          "avgHeartRateBpm": 140,
+          "distanceM": 750.0,
+          "maxHeartRateBpm": 160
+        },
+        "timezone": "Europe/Berlin",
+        "title": "Synthetic triathlon - Swim",
+        "type": "ACTIVITY_TYPE_SWIM"
+      },
+      "rawBlobId": "blob-1",
+      "ref": {
+        "externalAccountId": "a1",
+        "externalId": "3000001",
+        "provider": "garmin",
+        "userId": "u1"
+      },
+      "stream": {
+        "channels": [
+          "STREAM_CHANNEL_DISTANCE",
+          "STREAM_CHANNEL_HEART_RATE",
+          "STREAM_CHANNEL_TIME"
+        ],
+        "distanceM": [
+          0.0,
+          375.0,
+          750.0
+        ],
+        "heartRateBpm": [
+          130,
+          140,
+          150
+        ],
+        "resolutionHz": 1.0,
+        "sampleCount": 3,
+        "timeS": [
+          0.0,
+          300.0,
+          600.0
+        ]
+      }
+    },
+    "type": "WORKER_EVENT_TYPE_ACTIVITY"
+  },
+  {
+    "activity": {
+      "payload": {
+        "elapsedDuration": "90s",
+        "endTime": "2026-07-04T07:41:30Z",
+        "movingDuration": "90s",
+        "multisportGroup": "3000001",
+        "multisportLegCount": 5,
+        "multisportLegIndex": 2,
+        "providerNativeType": "transition_v2",
+        "startTime": "2026-07-04T07:40:00Z",
+        "summary": {
+          "avgHeartRateBpm": 141,
+          "distanceM": 120.0,
+          "maxHeartRateBpm": 161
+        },
+        "timezone": "Europe/Berlin",
+        "title": "Synthetic triathlon",
+        "type": "ACTIVITY_TYPE_TRANSITION"
+      },
+      "rawBlobId": "blob-1",
+      "ref": {
+        "externalAccountId": "a1",
+        "externalId": "3000003",
+        "provider": "garmin",
+        "userId": "u1"
+      },
+      "stream": {
+        "channels": [
+          "STREAM_CHANNEL_DISTANCE",
+          "STREAM_CHANNEL_HEART_RATE",
+          "STREAM_CHANNEL_TIME"
+        ],
+        "distanceM": [
+          0.0,
+          60.0,
+          120.0
+        ],
+        "heartRateBpm": [
+          131,
+          141,
+          151
+        ],
+        "resolutionHz": 1.0,
+        "sampleCount": 3,
+        "timeS": [
+          0.0,
+          45.0,
+          90.0
+        ]
+      }
+    },
+    "type": "WORKER_EVENT_TYPE_ACTIVITY"
+  },
+  {
+    "gear": {
+      "payload": {
+        "brand": "Synthetic",
+        "kind": "GEAR_KIND_BIKE",
+        "model": "T1",
+        "name": "Tri bike"
+      },
+      "ref": {
+        "externalAccountId": "a1",
+        "externalId": "aaaa-1",
+        "provider": "garmin",
+        "userId": "u1"
+      }
+    },
+    "type": "WORKER_EVENT_TYPE_GEAR"
+  },
+  {
+    "activity": {
+      "payload": {
+        "discipline": "DISCIPLINE_RIDE_ROAD",
+        "elapsedDuration": "2400s",
+        "endTime": "2026-07-04T08:21:30Z",
+        "gearExternalId": "aaaa-1",
+        "gearName": "Tri bike",
+        "movingDuration": "2400s",
+        "multisportGroup": "3000001",
+        "multisportLegCount": 5,
+        "multisportLegIndex": 3,
+        "providerNativeType": "road_biking",
+        "startTime": "2026-07-04T07:41:30Z",
+        "summary": {
+          "avgHeartRateBpm": 142,
+          "avgPowerW": 210,
+          "distanceM": 20000.0,
+          "maxHeartRateBpm": 162,
+          "maxPowerW": 480
+        },
+        "timezone": "Europe/Berlin",
+        "title": "Synthetic triathlon - Bike",
+        "type": "ACTIVITY_TYPE_RIDE"
+      },
+      "rawBlobId": "blob-1",
+      "ref": {
+        "externalAccountId": "a1",
+        "externalId": "3000004",
+        "provider": "garmin",
+        "userId": "u1"
+      },
+      "stream": {
+        "channels": [
+          "STREAM_CHANNEL_DISTANCE",
+          "STREAM_CHANNEL_HEART_RATE",
+          "STREAM_CHANNEL_TIME"
+        ],
+        "distanceM": [
+          0.0,
+          10000.0,
+          20000.0
+        ],
+        "heartRateBpm": [
+          132,
+          142,
+          152
+        ],
+        "resolutionHz": 1.0,
+        "sampleCount": 3,
+        "timeS": [
+          0.0,
+          1200.0,
+          2400.0
+        ]
+      }
+    },
+    "type": "WORKER_EVENT_TYPE_ACTIVITY"
+  },
+  {
+    "activity": {
+      "payload": {
+        "elapsedDuration": "60s",
+        "endTime": "2026-07-04T08:22:30Z",
+        "movingDuration": "60s",
+        "multisportGroup": "3000001",
+        "multisportLegCount": 5,
+        "multisportLegIndex": 4,
+        "providerNativeType": "transition_v2",
+        "startTime": "2026-07-04T08:21:30Z",
+        "summary": {
+          "avgHeartRateBpm": 143,
+          "distanceM": 80.0,
+          "maxHeartRateBpm": 163
+        },
+        "timezone": "Europe/Berlin",
+        "title": "Synthetic triathlon",
+        "type": "ACTIVITY_TYPE_TRANSITION"
+      },
+      "rawBlobId": "blob-1",
+      "ref": {
+        "externalAccountId": "a1",
+        "externalId": "3000005",
+        "provider": "garmin",
+        "userId": "u1"
+      },
+      "stream": {
+        "channels": [
+          "STREAM_CHANNEL_DISTANCE",
+          "STREAM_CHANNEL_HEART_RATE",
+          "STREAM_CHANNEL_TIME"
+        ],
+        "distanceM": [
+          0.0,
+          40.0,
+          80.0
+        ],
+        "heartRateBpm": [
+          133,
+          143,
+          153
+        ],
+        "resolutionHz": 1.0,
+        "sampleCount": 3,
+        "timeS": [
+          0.0,
+          30.0,
+          60.0
+        ]
+      }
+    },
+    "type": "WORKER_EVENT_TYPE_ACTIVITY"
+  },
+  {
+    "gear": {
+      "payload": {
+        "brand": "Synthetic",
+        "kind": "GEAR_KIND_SHOE",
+        "model": "R1",
+        "name": "Racers"
+      },
+      "ref": {
+        "externalAccountId": "a1",
+        "externalId": "bbbb-2",
+        "provider": "garmin",
+        "userId": "u1"
+      }
+    },
+    "type": "WORKER_EVENT_TYPE_GEAR"
+  },
+  {
+    "activity": {
+      "payload": {
+        "discipline": "DISCIPLINE_RUN_ROAD",
+        "elapsedDuration": "1500s",
+        "endTime": "2026-07-04T08:47:30Z",
+        "gearExternalId": "bbbb-2",
+        "gearName": "Racers",
+        "movingDuration": "1500s",
+        "multisportGroup": "3000001",
+        "multisportLegCount": 5,
+        "multisportLegIndex": 5,
+        "providerNativeType": "running",
+        "startTime": "2026-07-04T08:22:30Z",
+        "summary": {
+          "avgHeartRateBpm": 144,
+          "distanceM": 5000.0,
+          "maxHeartRateBpm": 164
+        },
+        "timezone": "Europe/Berlin",
+        "title": "Synthetic triathlon - Run",
+        "type": "ACTIVITY_TYPE_RUN"
+      },
+      "rawBlobId": "blob-1",
+      "ref": {
+        "externalAccountId": "a1",
+        "externalId": "3000006",
+        "provider": "garmin",
+        "userId": "u1"
+      },
+      "stream": {
+        "channels": [
+          "STREAM_CHANNEL_DISTANCE",
+          "STREAM_CHANNEL_HEART_RATE",
+          "STREAM_CHANNEL_TIME"
+        ],
+        "distanceM": [
+          0.0,
+          2500.0,
+          5000.0
+        ],
+        "heartRateBpm": [
+          134,
+          144,
+          154
+        ],
+        "resolutionHz": 1.0,
+        "sampleCount": 3,
+        "timeS": [
+          0.0,
+          750.0,
+          1500.0
+        ]
+      }
+    },
+    "type": "WORKER_EVENT_TYPE_ACTIVITY"
+  }
+]

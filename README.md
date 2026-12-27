@@ -14,7 +14,7 @@ It is built on [cairn-provider-sdk](https://github.com/opencairn-org/cairn-provi
 which owns the NATS runtime and ships the contract stubs; this repository
 holds the Garmin client, the mapping and the handlers, with no dependency on
 cairn-core. The SDK's major.minor follows cairn-core's, and so does this
-worker's: 0.7.x runs against core 0.7.
+worker's: 0.8.x runs against core 0.8 (0.8.0 or later).
 
 ## Run (dev)
 
@@ -121,7 +121,8 @@ and the [provider contract](https://docs.opencairn.org/architecture/provider-con
   `tests/test_parser_golden.py` pins the parsed output of `tests/data/archives`
   per parser version; after a bump, `CAIRN_UPDATE_GOLDEN=1 make test` writes
   the new goldens (delete the old ones). The archive envelope holds every
-  parser input (activity, details, per-activity gear), and import and re-parse
+  parser input (activity, details, per-activity gear; for a multisport
+  activity the same three for every leg), and import and re-parse
   run the same `mapping.parse_archive`.
 
 Jobs are routed per pool (core ADR 0006): this worker consumes
@@ -139,6 +140,11 @@ Handlers in `cairn_garmin/runtime.py`:
   for the server's Sync / Full-Sync.
 - `fetch_source`: imports one activity (summary, and the sample stream when
   `fetch_streams` is set) and archives the raw response to the blob store.
+  A multisport activity (triathlon, duathlon, brick workout) is imported as
+  one activity per leg, transitions included: the legs are Garmin's child
+  activities, linked through the parent's id as `multisport_group`. The first
+  leg is filed under the parent's id, the others under their own. Each leg
+  costs the calls of a single activity.
 - `reconcile`: lists activity since the watermark (bounded to 30 days), enqueues
   `fetch_source` for unknown activities, and publishes the new watermark to
   `cairn.results.reconcile.garmin.<account_id>`. Backlog jobs for the same

@@ -61,6 +61,16 @@ def test_reconcile_enqueues_unknown_and_publishes_watermark() -> None:
     assert abs((got - (now - timedelta(hours=1))).total_seconds()) < 1
 
 
+def test_reconcile_leaves_out_the_legs_of_a_multisport_activity() -> None:
+    now = datetime.now(UTC)
+    leg = {**_act(102, now - timedelta(hours=1)), "parentId": 101}
+    wk, js = make_worker(FakeClient([_act(101, now - timedelta(hours=1)), leg]))
+
+    asyncio.run(wk._handle_reconcile(_job(watermark=(now - timedelta(days=2)).isoformat())))
+
+    assert [json.loads(d)["ext_id"] for s, d, _ in js.published if s == C.SUBJ_FETCH] == ["101"]
+
+
 def test_reconcile_empty_still_publishes_result() -> None:
     # Advancing last_sync_at on "nothing new" is what stops the scheduler
     # from re-polling the account every tick.
